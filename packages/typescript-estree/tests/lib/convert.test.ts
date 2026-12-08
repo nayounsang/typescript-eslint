@@ -27,6 +27,59 @@ describe('convert', () => {
     );
   }
 
+  it('uses the adjacent closing tokens for nested type parameters', () => {
+    const ast = convertCode('type T = Box<Box<string>>;');
+    const program = new Converter(ast).convertProgram();
+    const typeAlias = program.body[0] as TSESTree.TSTypeAliasDeclaration;
+    const outerType = typeAlias.typeAnnotation as TSESTree.TSTypeReference;
+    const innerType = outerType.typeArguments?.params[0] as
+      TSESTree.TSTypeReference | undefined;
+
+    expect(outerType.typeArguments?.range).toStrictEqual([12, 25]);
+    expect(innerType?.typeArguments?.range).toStrictEqual([16, 24]);
+  });
+
+  it('finds a type parameter closing token after a comment', () => {
+    const code = 'type T = Box<string /* comment */ >;';
+    const ast = convertCode(code);
+    const program = new Converter(ast).convertProgram();
+    const typeAlias = program.body[0] as TSESTree.TSTypeAliasDeclaration;
+    const typeReference = typeAlias.typeAnnotation as TSESTree.TSTypeReference;
+
+    expect(typeReference.typeArguments?.range).toStrictEqual([
+      12,
+      code.indexOf('>', code.indexOf('/*')) + 1,
+    ]);
+  });
+
+  it('uses the closing token after nested types for type parameters', () => {
+    const ast = convertCode('type T<A extends Box<B>> = A;');
+    const program = new Converter(ast).convertProgram();
+    const typeAlias = program.body[0] as TSESTree.TSTypeAliasDeclaration;
+
+    expect(typeAlias.typeParameters?.range).toStrictEqual([6, 24]);
+  });
+
+  it('starts a named export declaration after a comment', () => {
+    const code = 'export /* comment */ const value = 1;';
+    const ast = convertCode(code);
+    const program = new Converter(ast).convertProgram();
+    const exportDeclaration = program
+      .body[0] as TSESTree.ExportNamedDeclaration;
+
+    expect(exportDeclaration.declaration?.range[0]).toBe(code.indexOf('const'));
+  });
+
+  it('starts a default export declaration after a comment', () => {
+    const code = 'export /* comment */ default /* comment */ class Value {}';
+    const ast = convertCode(code);
+    const program = new Converter(ast).convertProgram();
+    const exportDeclaration = program
+      .body[0] as TSESTree.ExportDefaultDeclaration;
+
+    expect(exportDeclaration.declaration.range[0]).toBe(code.indexOf('class'));
+  });
+
   /* eslint-disable @typescript-eslint/dot-notation */
   describe('deeplyCopy', () => {
     it('should convert node correctly', () => {
