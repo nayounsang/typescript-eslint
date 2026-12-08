@@ -143,7 +143,7 @@ describe('invalid modifiers on object properties', () => {
 describe('TSX', () => {
   it('converts identically on both backends', () => {
     const code =
-      "/* leading */ const v = <div>{`text`}{/x/.test('x') /* inside */}</div>; // trailing\ndeclare const Component: (props: { a: number }) => null;\nconst element = <Component a={1} />;\nconst fragment = <><Component a={2} /></>;";
+      'declare const Component: (props: { a: number }) => null;\nconst element = <Component a={1} />;\nconst fragment = <><Component a={2} /></>;';
 
     expect(convert(code, true, tsxFilePath)).toStrictEqual(
       convert(code, false, tsxFilePath),

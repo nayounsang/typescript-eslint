@@ -338,7 +338,7 @@ export default defineConfig(
   },
   {
     name: 'js-files-only',
-    files: ['**/*.js', 'tools/scripts/estree-performance/**/*.mjs'],
+    files: ['**/*.js'],
     extends: [tseslint.configs.disableTypeChecked],
     rules: {
       // turn off other type-aware rules
@@ -346,13 +346,6 @@ export default defineConfig(
 
       // turn off rules that don't apply to JS code
       '@typescript-eslint/explicit-function-return-type': 'off',
-    },
-  },
-  {
-    name: 'estree-performance-scripts',
-    files: ['tools/scripts/estree-performance/**/*.mjs'],
-    rules: {
-      '@typescript-eslint/explicit-module-boundary-types': 'off',
     },
   },
 

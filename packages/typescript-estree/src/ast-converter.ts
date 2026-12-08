@@ -5,7 +5,8 @@ import type { ParseSettings } from './parseSettings';
 import type { TSESTree } from './ts-estree';
 
 import { Converter, convertError } from './convert';
-import { convertTokensAndComments } from './node-utils';
+import { convertComments } from './convert-comments';
+import { convertTokens } from './node-utils';
 import { simpleTraverse } from './simple-traverse';
 
 export function astConverter(
@@ -55,18 +56,18 @@ export function astConverter(
     });
   }
 
-  if (parseSettings.tokens || parseSettings.comment) {
-    const { comments, tokens } = convertTokensAndComments(
-      ast,
-      !!parseSettings.tokens,
-      parseSettings.comment,
-    );
-    if (parseSettings.tokens) {
-      estree.tokens = tokens;
-    }
-    if (parseSettings.comment) {
-      estree.comments = comments;
-    }
+  /**
+   * Optionally convert and include all tokens in the AST
+   */
+  if (parseSettings.tokens) {
+    estree.tokens = convertTokens(ast);
+  }
+
+  /**
+   * Optionally convert and include all comments in the AST
+   */
+  if (parseSettings.comment) {
+    estree.comments = convertComments(ast);
   }
 
   const astMaps = instance.getASTMaps();
