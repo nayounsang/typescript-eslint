@@ -1,6 +1,64 @@
 import * as ts from 'typescript';
 
-import { convertTokens, unescapeStringLiteralText } from '../../src/node-utils';
+import {
+  convertTokens,
+  getLineAndCharacterFor,
+  getLocFor,
+  unescapeStringLiteralText,
+} from '../../src/node-utils';
+
+describe(getLineAndCharacterFor, () => {
+  it.each(['first line', 'first\nsecond', 'first\r\nsecond\nthird'])(
+    'matches TypeScript positions for %j',
+    text => {
+      const sourceFile = ts.createSourceFile(
+        'test.ts',
+        text,
+        ts.ScriptTarget.ESNext,
+      );
+
+      expect(
+        Array.from({ length: text.length + 1 }, (_, pos) =>
+          getLineAndCharacterFor(pos, sourceFile),
+        ),
+      ).toStrictEqual(
+        Array.from({ length: text.length + 1 }, (_, pos) => {
+          const { character, line } =
+            sourceFile.getLineAndCharacterOfPosition(pos);
+          return { column: character, line: line + 1 };
+        }),
+      );
+    },
+  );
+});
+
+describe(getLocFor, () => {
+  it('returns locations for a same-line range', () => {
+    const sourceFile = ts.createSourceFile(
+      'test.ts',
+      'const value = 1;',
+      ts.ScriptTarget.ESNext,
+    );
+
+    expect(getLocFor([6, 11], sourceFile)).toStrictEqual({
+      end: { column: 11, line: 1 },
+      start: { column: 6, line: 1 },
+    });
+  });
+
+  it('returns locations across CRLF and LF lines through end of file', () => {
+    const sourceFile = ts.createSourceFile(
+      'test.ts',
+      'first\r\nsecond\nthird',
+      ts.ScriptTarget.ESNext,
+    );
+
+    expect(getLocFor([7, 19], sourceFile)).toStrictEqual({
+      end: { column: 5, line: 3 },
+      start: { column: 0, line: 2 },
+    });
+  });
+});
 
 describe(convertTokens, () => {
   function getTokens(code: string): string[] {
