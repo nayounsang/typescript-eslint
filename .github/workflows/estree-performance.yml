@@ -1,0 +1,181 @@
+name: ESTree Conversion Performance
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_sha:
+        description: Shared base commit SHA
+        required: true
+        type: string
+      task_1_sha:
+        description: Task 1 modifier fast-path commit SHA
+        required: true
+        type: string
+      task_2_sha:
+        description: Task 2 source-location commit SHA
+        required: true
+        type: string
+      task_3_sha:
+        description: Task 3 local-token-lookup commit SHA
+        required: true
+        type: string
+      task_4_sha:
+        description: Task 4 lazy-node-map commit SHA
+        required: true
+        type: string
+      task_5_sha:
+        description: Task 5 token-comment-pass commit SHA, based on task 3
+        required: true
+        type: string
+      task_6_sha:
+        description: Task 6 copy-key-set commit SHA
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    name: Task ${{ matrix.task }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        include:
+          - task: '1'
+            sha_input: task_1_sha
+          - task: '2'
+            sha_input: task_2_sha
+          - task: '3'
+            sha_input: task_3_sha
+          - task: '4'
+            sha_input: task_4_sha
+          - task: '5'
+            sha_input: task_5_sha
+          - task: '6'
+            sha_input: task_6_sha
+    env:
+      VSCODE_SHA: 23b94fbe23629aac2378d692c7e7d6f698ac19fb
+      RESULTS_DIR: results/estree-task-${{ matrix.task }}
+    steps:
+      - name: Resolve comparison SHAs
+        id: revisions
+        env:
+          TASK: ${{ matrix.task }}
+          BASE_INPUT: ${{ inputs.base_sha }}
+          TASK3_INPUT: ${{ inputs.task_3_sha }}
+          CHANGE_INPUT: ${{ inputs[matrix.sha_input] }}
+        run: |
+          [[ "$BASE_INPUT" =~ ^[0-9a-fA-F]{40}$ ]]
+          [[ "$TASK3_INPUT" =~ ^[0-9a-fA-F]{40}$ ]]
+          [[ "$CHANGE_INPUT" =~ ^[0-9a-fA-F]{40}$ ]]
+          base_sha="$BASE_INPUT"
+          if [[ "$TASK" == "5" ]]; then
+            base_sha="$TASK3_INPUT"
+          fi
+          echo "base_sha=$base_sha" >> "$GITHUB_OUTPUT"
+          echo "change_sha=$CHANGE_INPUT" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout benchmark harness
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.sha }}
+          path: harness
+          persist-credentials: false
+
+      - name: Checkout base
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ steps.revisions.outputs.base_sha }}
+          path: baseline
+          persist-credentials: false
+
+      - name: Checkout change
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ steps.revisions.outputs.change_sha }}
+          path: candidate
+          persist-credentials: false
+
+      - name: Checkout pinned VS Code corpus
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: microsoft/vscode
+          ref: ${{ env.VSCODE_SHA }}
+          path: vscode-corpus
+          sparse-checkout: |
+            src/vs/base
+            src/vs/editor
+          sparse-checkout-cone-mode: true
+          persist-credentials: false
+
+      - name: Create result directory
+        env:
+          TASK: ${{ matrix.task }}
+          BASE_SHA: ${{ steps.revisions.outputs.base_sha }}
+          CHANGE_SHA: ${{ steps.revisions.outputs.change_sha }}
+        run: |
+          mkdir -p "harness/$RESULTS_DIR"
+          printf '{"task":"%s","baseSha":"%s","changeSha":"%s","vscodeSha":"%s"}\n' \
+            "$TASK" "$BASE_SHA" "$CHANGE_SHA" "$VSCODE_SHA" \
+            > "harness/$RESULTS_DIR/run-context.json"
+
+      - name: Install baseline dependencies
+        uses: ./harness/.github/actions/prepare-install
+        with:
+          node-version: 24
+          working-directory: baseline
+
+      - name: Build baseline
+        working-directory: baseline
+        run: pnpm exec nx build typescript-eslint --skip-nx-cache
+
+      - name: Install change dependencies
+        uses: ./harness/.github/actions/prepare-install
+        with:
+          node-version: 24
+          working-directory: candidate
+
+      - name: Build change
+        working-directory: candidate
+        run: pnpm exec nx build typescript-eslint --skip-nx-cache
+
+      - name: Generate pinned inputs
+        working-directory: harness
+        run: |
+          mkdir -p "$RESULTS_DIR/fixtures"
+          node tools/scripts/estree-performance/fixtures.mjs "$RESULTS_DIR/fixtures" \
+            > "$RESULTS_DIR/fixtures.json"
+          node tools/scripts/estree-performance/benchmark.mjs manifest \
+            --corpus-dir ../vscode-corpus \
+            --output "$RESULTS_DIR/vscode-manifest.json" \
+            > "$RESULTS_DIR/vscode-summary.json"
+
+      - name: Run paired benchmarks
+        working-directory: harness
+        env:
+          TASK: ${{ matrix.task }}
+          BASE_DIR: ../baseline
+          CHANGE_DIR: ../candidate
+        run: |
+          node tools/scripts/estree-performance/benchmark.mjs run \
+            --task "$TASK" \
+            --base-root "$BASE_DIR" \
+            --change-root "$CHANGE_DIR" \
+            --corpus-dir ../vscode-corpus \
+            --corpus-manifest "$RESULTS_DIR/vscode-manifest.json" \
+            --fixtures-dir "$RESULTS_DIR/fixtures" \
+            --fixtures-manifest "$RESULTS_DIR/fixtures.json" \
+            --output "$RESULTS_DIR/results.json"
+
+      - name: Upload raw benchmark results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: estree-performance-task-${{ matrix.task }}
+          path: harness/${{ env.RESULTS_DIR }}
+          if-no-files-found: warn
+          retention-days: 30

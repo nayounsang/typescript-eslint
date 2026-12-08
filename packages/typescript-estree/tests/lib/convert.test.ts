@@ -27,6 +27,59 @@ describe('convert', () => {
     );
   }
 
+  it('uses the adjacent closing tokens for nested type parameters', () => {
+    const ast = convertCode('type T = Box<Box<string>>;');
+    const program = new Converter(ast).convertProgram();
+    const typeAlias = program.body[0] as TSESTree.TSTypeAliasDeclaration;
+    const outerType = typeAlias.typeAnnotation as TSESTree.TSTypeReference;
+    const innerType = outerType.typeArguments?.params[0] as
+      TSESTree.TSTypeReference | undefined;
+
+    expect(outerType.typeArguments?.range).toStrictEqual([12, 25]);
+    expect(innerType?.typeArguments?.range).toStrictEqual([16, 24]);
+  });
+
+  it('finds a type parameter closing token after a comment', () => {
+    const code = 'type T = Box<string /* comment */ >;';
+    const ast = convertCode(code);
+    const program = new Converter(ast).convertProgram();
+    const typeAlias = program.body[0] as TSESTree.TSTypeAliasDeclaration;
+    const typeReference = typeAlias.typeAnnotation as TSESTree.TSTypeReference;
+
+    expect(typeReference.typeArguments?.range).toStrictEqual([
+      12,
+      code.indexOf('>', code.indexOf('/*')) + 1,
+    ]);
+  });
+
+  it('uses the closing token after nested types for type parameters', () => {
+    const ast = convertCode('type T<A extends Box<B>> = A;');
+    const program = new Converter(ast).convertProgram();
+    const typeAlias = program.body[0] as TSESTree.TSTypeAliasDeclaration;
+
+    expect(typeAlias.typeParameters?.range).toStrictEqual([6, 24]);
+  });
+
+  it('starts a named export declaration after a comment', () => {
+    const code = 'export /* comment */ const value = 1;';
+    const ast = convertCode(code);
+    const program = new Converter(ast).convertProgram();
+    const exportDeclaration = program
+      .body[0] as TSESTree.ExportNamedDeclaration;
+
+    expect(exportDeclaration.declaration?.range[0]).toBe(code.indexOf('const'));
+  });
+
+  it('starts a default export declaration after a comment', () => {
+    const code = 'export /* comment */ default /* comment */ class Value {}';
+    const ast = convertCode(code);
+    const program = new Converter(ast).convertProgram();
+    const exportDeclaration = program
+      .body[0] as TSESTree.ExportDefaultDeclaration;
+
+    expect(exportDeclaration.declaration.range[0]).toBe(code.indexOf('class'));
+  });
+
   /* eslint-disable @typescript-eslint/dot-notation */
   describe('deeplyCopy', () => {
     it('should convert node correctly', () => {
@@ -195,6 +248,56 @@ describe('convert', () => {
     );
     checkMaps(ast);
   });
+
+  it.each(['get', 'has', 'set', 'delete'] as const)(
+    'lazily populates node maps when first used with %s',
+    operation => {
+      const ast = convertCode('const value = 1;');
+      const instance = new Converter(ast, { shouldPreserveNodeMaps: true });
+      const program = instance.convertProgram();
+      const maps = instance.getASTMaps();
+      const tsNodeMap = maps.tsNodeToESTreeNodeMap as WeakMap<
+        ts.Node,
+        TSESTree.Node
+      >;
+      const estreeNodeMap = maps.esTreeNodeToTSNodeMap as WeakMap<
+        TSESTree.Node,
+        ts.Node
+      >;
+      const declaration = ast.statements[0];
+      const estreeDeclaration = program.body[0];
+
+      expect(tsNodeMap).toBeInstanceOf(WeakMap);
+      expect(estreeNodeMap).toBeInstanceOf(WeakMap);
+
+      switch (operation) {
+        case 'get':
+          expect(tsNodeMap.get(declaration)).toBe(estreeDeclaration);
+          expect(estreeNodeMap.get(estreeDeclaration)).toBe(declaration);
+          break;
+        case 'has':
+          expect(tsNodeMap.has(declaration)).toBe(true);
+          expect(estreeNodeMap.has(estreeDeclaration)).toBe(true);
+          break;
+        case 'set':
+          tsNodeMap.set(declaration, program);
+          estreeNodeMap.set(estreeDeclaration, ast);
+          expect(tsNodeMap.get(ast)).toBe(program);
+          expect(tsNodeMap.get(declaration)).toBe(program);
+          expect(estreeNodeMap.get(program)).toBe(ast);
+          expect(estreeNodeMap.get(estreeDeclaration)).toBe(ast);
+          break;
+        case 'delete':
+          expect(tsNodeMap.delete(declaration)).toBe(true);
+          expect(estreeNodeMap.delete(estreeDeclaration)).toBe(true);
+          expect(tsNodeMap.has(declaration)).toBe(false);
+          expect(estreeNodeMap.has(estreeDeclaration)).toBe(false);
+          expect(tsNodeMap.get(ast)).toBe(program);
+          expect(estreeNodeMap.get(program)).toBe(ast);
+          break;
+      }
+    },
+  );
 
   /* eslint-disable @typescript-eslint/dot-notation */
   describe('createNode', () => {
