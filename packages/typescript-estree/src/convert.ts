@@ -64,6 +64,54 @@ export function convertError(
   );
 }
 
+class LazyWeakMap<Key extends WeakKey, Value> extends WeakMap<Key, Value> {
+  readonly #keepFirst: boolean;
+  #pending: (Key | Value)[] = [];
+
+  constructor(keepFirst: boolean) {
+    super();
+    this.#keepFirst = keepFirst;
+  }
+
+  #flush(): void {
+    const pending = this.#pending;
+    if (pending.length === 0) {
+      return;
+    }
+    this.#pending = [];
+    for (let i = 0; i < pending.length; i += 2) {
+      const key = pending[i] as Key;
+      if (!this.#keepFirst || !super.has(key)) {
+        super.set(key, pending[i + 1] as Value);
+      }
+    }
+  }
+
+  add(key: Key, value: Value): void {
+    this.#pending.push(key, value);
+  }
+
+  override delete(key: Key): boolean {
+    this.#flush();
+    return super.delete(key);
+  }
+
+  override get(key: Key): Value | undefined {
+    this.#flush();
+    return super.get(key);
+  }
+
+  override has(key: Key): boolean {
+    this.#flush();
+    return super.has(key);
+  }
+
+  override set(key: Key, value: Value): this {
+    this.#flush();
+    return super.set(key, value);
+  }
+}
+
 export interface ASTMaps {
   esTreeNodeToTSNodeMap: ParserWeakMapESTreeToTSNode;
   tsNodeToESTreeNodeMap: ParserWeakMap<TSNode, TSESTree.Node>;
@@ -72,9 +120,13 @@ export interface ASTMaps {
 export class Converter {
   private allowPattern = false;
   private readonly ast: ts.SourceFile;
-  private readonly esTreeNodeToTSNodeMap = new WeakMap();
+  private readonly esTreeNodeToTSNodeMap = new LazyWeakMap<any, any>(
+    /* keepFirst */ false,
+  );
   private readonly options: ConverterOptions;
-  private readonly tsNodeToESTreeNodeMap = new WeakMap();
+  private readonly tsNodeToESTreeNodeMap = new LazyWeakMap<any, any>(
+    /* keepFirst */ true,
+  );
 
   /**
    * Converts a TypeScript node into an ESTree node
@@ -2907,7 +2959,7 @@ export class Converter {
     result.loc ??= getLocFor(result.range, this.ast);
 
     if (result && this.options.shouldPreserveNodeMaps) {
-      this.esTreeNodeToTSNodeMap.set(result, node);
+      this.esTreeNodeToTSNodeMap.add(result, node);
     }
     return result as T;
   }
@@ -3102,12 +3154,8 @@ export class Converter {
     node: ts.Node,
     result: TSESTree.Node | null,
   ): void {
-    if (
-      result &&
-      this.options.shouldPreserveNodeMaps &&
-      !this.tsNodeToESTreeNodeMap.has(node)
-    ) {
-      this.tsNodeToESTreeNodeMap.set(node, result);
+    if (result && this.options.shouldPreserveNodeMaps) {
+      this.tsNodeToESTreeNodeMap.add(node, result);
     }
   }
 }
