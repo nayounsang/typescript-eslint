@@ -196,6 +196,56 @@ describe('convert', () => {
     checkMaps(ast);
   });
 
+  it.each(['get', 'has', 'set', 'delete'] as const)(
+    'lazily populates node maps when first used with %s',
+    operation => {
+      const ast = convertCode('const value = 1;');
+      const instance = new Converter(ast, { shouldPreserveNodeMaps: true });
+      const program = instance.convertProgram();
+      const maps = instance.getASTMaps();
+      const tsNodeMap = maps.tsNodeToESTreeNodeMap as WeakMap<
+        ts.Node,
+        TSESTree.Node
+      >;
+      const estreeNodeMap = maps.esTreeNodeToTSNodeMap as WeakMap<
+        TSESTree.Node,
+        ts.Node
+      >;
+      const declaration = ast.statements[0];
+      const estreeDeclaration = program.body[0];
+
+      expect(tsNodeMap).toBeInstanceOf(WeakMap);
+      expect(estreeNodeMap).toBeInstanceOf(WeakMap);
+
+      switch (operation) {
+        case 'get':
+          expect(tsNodeMap.get(declaration)).toBe(estreeDeclaration);
+          expect(estreeNodeMap.get(estreeDeclaration)).toBe(declaration);
+          break;
+        case 'has':
+          expect(tsNodeMap.has(declaration)).toBe(true);
+          expect(estreeNodeMap.has(estreeDeclaration)).toBe(true);
+          break;
+        case 'set':
+          tsNodeMap.set(declaration, program);
+          estreeNodeMap.set(estreeDeclaration, ast);
+          expect(tsNodeMap.get(ast)).toBe(program);
+          expect(tsNodeMap.get(declaration)).toBe(program);
+          expect(estreeNodeMap.get(program)).toBe(ast);
+          expect(estreeNodeMap.get(estreeDeclaration)).toBe(ast);
+          break;
+        case 'delete':
+          expect(tsNodeMap.delete(declaration)).toBe(true);
+          expect(estreeNodeMap.delete(estreeDeclaration)).toBe(true);
+          expect(tsNodeMap.has(declaration)).toBe(false);
+          expect(estreeNodeMap.has(estreeDeclaration)).toBe(false);
+          expect(tsNodeMap.get(ast)).toBe(program);
+          expect(estreeNodeMap.get(program)).toBe(ast);
+          break;
+      }
+    },
+  );
+
   /* eslint-disable @typescript-eslint/dot-notation */
   describe('createNode', () => {
     it('should correctly create node with range and loc set', () => {
