@@ -948,3 +948,67 @@ x
     },
   );
 });
+
+describe('tokens and comments', () => {
+  it.each([
+    { comment: false, tokens: false },
+    { comment: false, tokens: true },
+    { comment: true, tokens: false },
+    { comment: true, tokens: true },
+  ])('includes only requested arrays: %o', options => {
+    const ast = parser.parse('/* comment */ const value = 1;', {
+      ...options,
+      filePath: 'file.ts',
+      project: false,
+    });
+
+    if (options.tokens) {
+      expect(ast.tokens).toStrictEqual([
+        {
+          type: 'Keyword',
+          value: 'const',
+          range: [14, 19],
+          loc: { start: { line: 1, column: 14 }, end: { line: 1, column: 19 } },
+        },
+        {
+          type: 'Identifier',
+          value: 'value',
+          range: [20, 25],
+          loc: { start: { line: 1, column: 20 }, end: { line: 1, column: 25 } },
+        },
+        {
+          type: 'Punctuator',
+          value: '=',
+          range: [26, 27],
+          loc: { start: { line: 1, column: 26 }, end: { line: 1, column: 27 } },
+        },
+        {
+          type: 'Numeric',
+          value: '1',
+          range: [28, 29],
+          loc: { start: { line: 1, column: 28 }, end: { line: 1, column: 29 } },
+        },
+        {
+          type: 'Punctuator',
+          value: ';',
+          range: [29, 30],
+          loc: { start: { line: 1, column: 29 }, end: { line: 1, column: 30 } },
+        },
+      ]);
+    } else {
+      expect(ast.tokens).toBeUndefined();
+    }
+    if (options.comment) {
+      expect(ast.comments).toStrictEqual([
+        {
+          type: 'Block',
+          value: ' comment ',
+          range: [0, 13],
+          loc: { start: { line: 1, column: 0 }, end: { line: 1, column: 13 } },
+        },
+      ]);
+    } else {
+      expect(ast.comments).toBeUndefined();
+    }
+  });
+});

@@ -10,6 +10,9 @@ import { typescriptVersionIsAtLeast } from './version-check';
 const isAtLeast50 = typescriptVersionIsAtLeast['5.0'];
 
 const SyntaxKind = ts.SyntaxKind;
+const forEachLeadingCommentRange = ts.forEachLeadingCommentRange;
+const forEachTrailingCommentRange = ts.forEachTrailingCommentRange;
+const isJSDocCommentContainingNode = ts.isJSDocCommentContainingNode;
 
 type LogicalOperatorKind =
   | ts.SyntaxKind.AmpersandAmpersandToken
@@ -575,18 +578,29 @@ export function isChildUnwrappableOptionalChain(
 export function getTokenType(
   token: ts.Identifier | ts.Token<ts.SyntaxKind>,
 ): Exclude<AST_TOKEN_TYPES, AST_TOKEN_TYPES.Block | AST_TOKEN_TYPES.Line> {
-  if (token.kind === SyntaxKind.NullKeyword) {
+  return getTokenTypeForKind(token.kind, token.parent);
+}
+
+function getTokenTypeForKind(
+  kind: ts.SyntaxKind,
+  parent: ts.Node,
+): Exclude<AST_TOKEN_TYPES, AST_TOKEN_TYPES.Block | AST_TOKEN_TYPES.Line> {
+  if (
+    kind >= SyntaxKind.FirstPunctuation &&
+    kind <= SyntaxKind.LastPunctuation
+  ) {
+    return AST_TOKEN_TYPES.Punctuator;
+  }
+
+  if (kind === SyntaxKind.NullKeyword) {
     return AST_TOKEN_TYPES.Null;
   }
 
   if (
-    token.kind >= SyntaxKind.FirstKeyword &&
-    token.kind <= SyntaxKind.LastFutureReservedWord
+    kind >= SyntaxKind.FirstKeyword &&
+    kind <= SyntaxKind.LastFutureReservedWord
   ) {
-    if (
-      token.kind === SyntaxKind.FalseKeyword ||
-      token.kind === SyntaxKind.TrueKeyword
-    ) {
+    if (kind === SyntaxKind.FalseKeyword || kind === SyntaxKind.TrueKeyword) {
       return AST_TOKEN_TYPES.Boolean;
     }
 
@@ -594,20 +608,13 @@ export function getTokenType(
   }
 
   if (
-    token.kind >= SyntaxKind.FirstPunctuation &&
-    token.kind <= SyntaxKind.LastPunctuation
-  ) {
-    return AST_TOKEN_TYPES.Punctuator;
-  }
-
-  if (
-    token.kind >= SyntaxKind.NoSubstitutionTemplateLiteral &&
-    token.kind <= SyntaxKind.TemplateTail
+    kind >= SyntaxKind.NoSubstitutionTemplateLiteral &&
+    kind <= SyntaxKind.TemplateTail
   ) {
     return AST_TOKEN_TYPES.Template;
   }
 
-  switch (token.kind) {
+  switch (kind) {
     case SyntaxKind.NumericLiteral:
     case SyntaxKind.BigIntLiteral:
       return AST_TOKEN_TYPES.Numeric;
@@ -622,8 +629,8 @@ export function getTokenType(
       // A TypeScript-StringLiteral token with a TypeScript-JsxAttribute or TypeScript-JsxElement parent,
       // must actually be an ESTree-JSXText token
       if (
-        token.parent.kind === SyntaxKind.JsxAttribute ||
-        token.parent.kind === SyntaxKind.JsxElement
+        parent.kind === SyntaxKind.JsxAttribute ||
+        parent.kind === SyntaxKind.JsxElement
       ) {
         return AST_TOKEN_TYPES.JSXText;
       }
@@ -643,14 +650,14 @@ export function getTokenType(
   }
 
   // Some JSX tokens have to be determined based on their parent
-  if (token.kind === SyntaxKind.Identifier) {
-    if (isJSXToken(token.parent)) {
+  if (kind === SyntaxKind.Identifier) {
+    if (isJSXToken(parent)) {
       return AST_TOKEN_TYPES.JSXIdentifier;
     }
 
     if (
-      token.parent.kind === SyntaxKind.PropertyAccessExpression &&
-      hasJSXAncestor(token)
+      parent.kind === SyntaxKind.PropertyAccessExpression &&
+      hasJSXAncestor(parent)
     ) {
       return AST_TOKEN_TYPES.JSXIdentifier;
     }
@@ -670,9 +677,20 @@ export function convertToken(
     token.kind === SyntaxKind.JsxText
       ? token.getFullStart()
       : token.getStart(ast);
-  const end = token.getEnd();
-  const value = ast.text.slice(start, end);
-  const tokenType = getTokenType(token);
+  return createToken(getTokenType(token), start, token.getEnd(), ast.text, ast);
+}
+
+function createToken(
+  tokenType: Exclude<
+    AST_TOKEN_TYPES,
+    AST_TOKEN_TYPES.Block | AST_TOKEN_TYPES.Line
+  >,
+  start: number,
+  end: number,
+  text: string,
+  ast: ts.SourceFile,
+): TSESTree.Token {
+  const value = text.slice(start, end);
   const range: TSESTree.Range = [start, end];
   const loc = getLocFor(range, ast);
 
@@ -714,56 +732,210 @@ export function convertToken(
  * @returns the converted Tokens
  */
 export function convertTokens(ast: ts.SourceFile): TSESTree.Token[] {
-  const result: TSESTree.Token[] = [];
-  /**
-   * @param node the ts.Node
-   */
+  return convertTokensAndComments(ast, true, false).tokens;
+}
+
+function isJsxElementOrFragment(node: ts.Node): boolean {
+  return (
+    node.kind === SyntaxKind.JsxElement || node.kind === SyntaxKind.JsxFragment
+  );
+}
+
+function mayStartWithComment(text: string, pos: number): boolean {
+  for (; ; pos++) {
+    const ch = text.charCodeAt(pos);
+    if (ch === 32 || ch === 10 || ch === 9 || ch === 13) {
+      continue;
+    }
+    return ch === 47 || ch === 35 || ch === 11 || ch === 12 || ch > 127;
+  }
+}
+
+function canHaveTrailingTrivia(
+  kind: ts.SyntaxKind,
+  end: number,
+  parent: ts.Node,
+): boolean {
+  switch (kind) {
+    case SyntaxKind.CloseBraceToken:
+      return (
+        parent.kind !== SyntaxKind.JsxExpression ||
+        !isJsxElementOrFragment(parent.parent)
+      );
+    case SyntaxKind.GreaterThanToken:
+      switch (parent.kind) {
+        case SyntaxKind.JsxClosingElement:
+        case SyntaxKind.JsxClosingFragment:
+          return !isJsxElementOrFragment(parent.parent.parent);
+        case SyntaxKind.JsxOpeningElement:
+          return end !== parent.end;
+        case SyntaxKind.JsxOpeningFragment:
+          return false;
+        case SyntaxKind.JsxSelfClosingElement:
+          return end !== parent.end || !isJsxElementOrFragment(parent.parent);
+      }
+  }
+  return true;
+}
+
+export function convertTokensAndComments(
+  ast: ts.SourceFile,
+  includeTokens: boolean,
+  includeComments: boolean,
+): { comments: TSESTree.Comment[]; tokens: TSESTree.Token[] } {
+  const tokens: TSESTree.Token[] = [];
+  const comments: TSESTree.Comment[] = [];
+  const text = ast.text;
+  const scanner = getScanner(text);
+  const notJsx = ast.languageVariant !== ts.LanguageVariant.JSX;
+  let currentParent: ts.Node = ast;
+  let currentPos = 0;
+  let emitTokens = includeTokens;
+
+  function addToken(kind: ts.SyntaxKind, token: TSESTree.Token): void {
+    if (kind === SyntaxKind.LessThanToken) {
+      addMissingLessThanToken(tokens, token, ast);
+    }
+    tokens.push(token);
+  }
+
+  function addComment(pos: number, end: number, kind: ts.CommentKind): void {
+    const isLine = kind === SyntaxKind.SingleLineCommentTrivia;
+    const range: TSESTree.Range = [pos, end];
+    comments.push({
+      type: isLine ? AST_TOKEN_TYPES.Line : AST_TOKEN_TYPES.Block,
+      loc: getLocFor(range, ast),
+      range,
+      value: text.slice(pos + 2, isLine ? end : end - 2),
+    });
+  }
+
+  function addCommentsAround(
+    kind: ts.SyntaxKind,
+    pos: number,
+    end: number,
+    parent: ts.Node,
+  ): void {
+    if (pos === end) {
+      return;
+    }
+    if (kind !== SyntaxKind.JsxText && mayStartWithComment(text, pos)) {
+      forEachLeadingCommentRange(
+        text,
+        pos === 0 ? (ts.getShebang(text) ?? '').length : pos,
+        addComment,
+      );
+    }
+    if (
+      mayStartWithComment(text, end) &&
+      (notJsx || canHaveTrailingTrivia(kind, end, parent))
+    ) {
+      forEachTrailingCommentRange(text, end, addComment);
+    }
+  }
+
+  function visitGap(pos: number, end: number, parent: ts.Node): void {
+    if (pos >= end) {
+      return;
+    }
+    moveScanner(scanner, pos);
+    while (pos < end) {
+      const kind = scanner.scan();
+      const tokenEnd = getScannedTokenEnd(scanner);
+      if (tokenEnd <= end) {
+        if (kind === SyntaxKind.Identifier) {
+          throw new Error(
+            `Did not expect ${SyntaxKind[parent.kind]} to have an Identifier in its trivia`,
+          );
+        }
+        if (emitTokens && kind !== SyntaxKind.EndOfFileToken) {
+          addToken(
+            kind,
+            createToken(
+              getTokenTypeForKind(kind, parent),
+              getScannedTokenStart(scanner),
+              tokenEnd,
+              text,
+              ast,
+            ),
+          );
+        }
+        if (includeComments) {
+          addCommentsAround(kind, pos, tokenEnd, parent);
+        }
+      }
+      pos = tokenEnd;
+      if (kind === SyntaxKind.EndOfFileToken) {
+        break;
+      }
+    }
+  }
+
+  function visitChild(child: ts.Node): void {
+    const parent = currentParent;
+    visitGap(currentPos, child.pos, parent);
+    walk(child);
+    currentParent = parent;
+    currentPos = child.end;
+  }
+
+  function visitChildren(children: ts.NodeArray<ts.Node>): void {
+    const parent = currentParent;
+    visitGap(currentPos, children.pos, parent);
+    let pos = children.pos;
+    for (const child of children) {
+      visitGap(pos, child.pos, parent);
+      walk(child);
+      pos = child.end;
+    }
+    visitGap(pos, children.end, parent);
+    currentParent = parent;
+    currentPos = children.end;
+  }
+
   function walk(node: ts.Node): void {
-    // TypeScript generates tokens for types in JSDoc blocks. Comment tokens
-    // and their children should not be walked or added to the resulting tokens list.
-    if (isComment(node) || isJSDocComment(node)) {
+    const { kind } = node;
+    if (kind >= SyntaxKind.FirstToken && kind <= SyntaxKind.LastToken) {
+      if (emitTokens && kind !== SyntaxKind.EndOfFileToken) {
+        addToken(kind, convertToken(node as ts.Token<ts.TokenSyntaxKind>, ast));
+      }
+      if (includeComments) {
+        addCommentsAround(kind, node.pos, node.end, node.parent);
+      }
       return;
     }
 
-    const { kind } = node;
-    if (isToken(node) && kind !== SyntaxKind.EndOfFileToken) {
-      const token = convertToken(node, ast);
-
-      // TypeScript drops first half of a `<<` in some cases.
-      // Gating on `kind` (a cheap check) keeps the rest of the check,
-      // which has to look at the text, off the hot path.
-      if (kind === SyntaxKind.LessThanToken) {
-        addMissingLessThanToken(result, token, ast);
-      }
-
-      result.push(token);
-    } else {
-      node.getChildren(ast).forEach(walk);
+    if (isJSDocCommentContainingNode(node)) {
+      node.forEachChild(walk);
+      return;
     }
+
+    const jsDoc = (node as { jsDoc?: ts.JSDoc[] } & ts.Node).jsDoc;
+    if (includeComments && jsDoc) {
+      const previousEmitTokens = emitTokens;
+      emitTokens = false;
+      jsDoc.forEach(walk);
+      emitTokens = previousEmitTokens;
+    }
+
+    currentParent = node;
+    currentPos = node.pos;
+    node.forEachChild(visitChild, visitChildren);
+    visitGap(currentPos, node.end, node);
   }
-  walk(ast);
-  return result;
+
+  try {
+    walk(ast);
+  } finally {
+    scanner.setText(undefined);
+  }
+
+  return { comments, tokens };
 }
 
 /**
- * TypeScript recovers the tokens its parser did not keep as children of a node
- * (`<` and `>` of a type argument list, for instance) by re-scanning the source
- * text in the gaps between the children it did keep, and discards any token
- * that runs past the end of the gap being filled.
- *
- * Its scanner produces `<<` as a single token, which the parser splits back
- * apart when the second `<` opens a type parameter list, as in
- * `ReturnType<<T>(x: T) => number>`. The re-scan is not aware of that split,
- * so the `<<` it scans overruns the gap left by the first `<`, and that token
- * is dropped from `getChildren()` entirely.
- *
- * Text skipped in front of a token can otherwise only be trivia, and no trivia
- * can end in a `<`: line comments, shebangs and conflict markers all run to the
- * end of a line, and block comments all end in `*` + `/`. So a `<` sitting
- * directly in front of a token, with anything at all skipped before it,
- * is unambiguously a token TypeScript lost.
- *
- * Only ever called for a `<` token — see the caller.
+ * TypeScript splits the `<<` token in `ReturnType<<T>...` while parsing, but a
+ * scanner sees one token; the first `<` is recovered from the preceding gap.
  */
 function addMissingLessThanToken(
   result: TSESTree.Token[],
