@@ -344,6 +344,61 @@ export function getTSNodeAccessibility(
   return undefined;
 }
 
+let sharedScanner: ts.Scanner | undefined;
+
+function getScanner(text: string): ts.Scanner {
+  sharedScanner ??= ts.createScanner(
+    ts.ScriptTarget.Latest,
+    /* skipTrivia */ true,
+  );
+  sharedScanner.setText(text);
+  return sharedScanner;
+}
+
+function moveScanner(scanner: ts.Scanner, pos: number): void {
+  // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- missing in typescript<5.1
+  if (scanner.resetTokenState) {
+    scanner.resetTokenState(pos);
+  } else {
+    // eslint-disable-next-line @typescript-eslint/no-deprecated -- fallback for typescript<5.1
+    scanner.setTextPos(pos);
+  }
+}
+
+function getScannedTokenStart(scanner: ts.Scanner): number {
+  // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- missing in typescript<5.1
+  return scanner.getTokenStart
+    ? scanner.getTokenStart()
+    : // eslint-disable-next-line @typescript-eslint/no-deprecated -- fallback for typescript<5.1
+      scanner.getTokenPos();
+}
+
+function getScannedTokenEnd(scanner: ts.Scanner): number {
+  // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- missing in typescript<5.1
+  return scanner.getTokenEnd
+    ? scanner.getTokenEnd()
+    : // eslint-disable-next-line @typescript-eslint/no-deprecated -- fallback for typescript<5.1
+      scanner.getTextPos();
+}
+
+export function getTokenStartAfter(pos: number, ast: ts.SourceFile): number {
+  const scanner = getScanner(ast.text);
+  moveScanner(scanner, pos);
+  scanner.scan();
+  const start = getScannedTokenStart(scanner);
+  scanner.setText(undefined);
+  return start;
+}
+
+export function getTokenEndAfter(pos: number, ast: ts.SourceFile): number {
+  const scanner = getScanner(ast.text);
+  moveScanner(scanner, pos);
+  scanner.scan();
+  const end = getScannedTokenEnd(scanner);
+  scanner.setText(undefined);
+  return end;
+}
+
 /**
  * Finds the next token based on the previous one and its parent
  * Had to copy this from TS instead of using TS's version because theirs doesn't pass the ast to getChildren
