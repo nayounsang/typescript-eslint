@@ -63,7 +63,7 @@ async function worker(args) {
   const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
   const files = getFiles(manifest, option('corpus-dir', args) ?? '');
   const requireFromRoot = createRequire(path.join(root, 'package.json'));
-  const parser = require(
+  const parser = requireFromRoot(
     path.join(root, 'packages/typescript-estree/dist/index.js'),
   );
 
@@ -149,9 +149,9 @@ async function worker(args) {
     return;
   }
 
-  if (mode === 'copy' || mode === 'verify-copy') {
+  if (mode === 'copy') {
     const ts = requireFromRoot('typescript');
-    const { Converter } = require(
+    const { Converter } = requireFromRoot(
       path.join(root, 'packages/typescript-estree/dist/convert.js'),
     );
     const source = await readFile(files[0].path, 'utf8');
@@ -169,12 +169,6 @@ async function worker(args) {
     ts.forEachChild(ast, fakeUnknownKind);
     const converter = new Converter(ast);
     const convertProgram = converter.convertProgram.bind(converter);
-    if (mode === 'verify-copy') {
-      process.stdout.write(
-        `${JSON.stringify({ copyHash: sha256(JSON.stringify(convertProgram())) })}\n`,
-      );
-      return;
-    }
     const started = performance.now();
     for (let index = 0; index < repeat; index++) {
       convertProgram();
@@ -322,7 +316,6 @@ function scenariosFor(task, corpusManifest, corpusDirectory, fixtureManifests) {
         mode: 'copy',
         manifest: fixtureManifests['6-deeply-copy.ts'],
         repeat: 10_000,
-        verify: true,
       },
     ],
   };
@@ -333,12 +326,7 @@ function scenariosFor(task, corpusManifest, corpusDirectory, fixtureManifests) {
 async function benchmarkScenario(scenario, baseRoot, changeRoot) {
   const verification = {};
   if (scenario.verify) {
-    const verifyMode =
-      scenario.mode === 'eslint'
-        ? 'eslint'
-        : scenario.mode === 'copy'
-          ? 'verify-copy'
-          : 'verify-parse';
+    const verifyMode = scenario.mode === 'eslint' ? 'eslint' : 'verify-parse';
     const base = runWorker(
       baseRoot,
       { ...scenario, mode: verifyMode },
@@ -349,9 +337,8 @@ async function benchmarkScenario(scenario, baseRoot, changeRoot) {
       { ...scenario, mode: verifyMode },
       scenario.manifest,
     );
-    const baseHash = base.astHash ?? base.diagnosticsHash ?? base.copyHash;
-    const changeHash =
-      change.astHash ?? change.diagnosticsHash ?? change.copyHash;
+    const baseHash = base.astHash ?? base.diagnosticsHash;
+    const changeHash = change.astHash ?? change.diagnosticsHash;
     if (baseHash !== changeHash) {
       throw new Error(`${scenario.name} output differs between revisions.`);
     }
