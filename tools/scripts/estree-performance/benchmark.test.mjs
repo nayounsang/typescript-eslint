@@ -4,7 +4,16 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
+import { stringifyAst } from './benchmark.mjs';
 import { generateFixtures, sha256 } from './fixtures.mjs';
+
+test('AST hashing serializes BigInt values without colliding with strings', () => {
+  assert.equal(stringifyAst({ value: 123n }), '{"value":{"$bigint":"123"}}');
+  assert.notEqual(
+    stringifyAst({ value: 123n }),
+    stringifyAst({ value: '123' }),
+  );
+});
 
 test('generated target inputs match the pinned shapes and hashes', async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'estree-perf-'));

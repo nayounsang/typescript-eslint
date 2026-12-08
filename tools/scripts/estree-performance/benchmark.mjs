@@ -10,6 +10,12 @@ import { fileURLToPath } from 'node:url';
 const scriptPath = fileURLToPath(import.meta.url);
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 
+export function stringifyAst(ast) {
+  return JSON.stringify(ast, (_key, value) =>
+    typeof value === 'bigint' ? { $bigint: value.toString() } : value,
+  );
+}
+
 function option(name, args = process.argv.slice(3)) {
   const index = args.indexOf(`--${name}`);
   return index < 0 ? undefined : args[index + 1];
@@ -203,7 +209,7 @@ async function worker(args) {
     });
     if (verify) {
       outputHash.update(file.relativePath);
-      outputHash.update(JSON.stringify(ast));
+      outputHash.update(stringifyAst(ast));
     }
   }
 
@@ -565,15 +571,17 @@ async function createCorpusManifest() {
   );
 }
 
-const command = process.argv[2];
-if (command === 'worker') {
-  await worker(process.argv.slice(3));
-} else if (command === 'manifest') {
-  await createCorpusManifest();
-} else if (command === 'run') {
-  await runBenchmark();
-} else {
-  throw new Error(
-    'Usage: benchmark.mjs manifest|run|worker [--name value ...]',
-  );
+if (process.argv[1] && path.resolve(process.argv[1]) === scriptPath) {
+  const command = process.argv[2];
+  if (command === 'worker') {
+    await worker(process.argv.slice(3));
+  } else if (command === 'manifest') {
+    await createCorpusManifest();
+  } else if (command === 'run') {
+    await runBenchmark();
+  } else {
+    throw new Error(
+      'Usage: benchmark.mjs manifest|run|worker [--name value ...]',
+    );
+  }
 }
