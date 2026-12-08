@@ -42,6 +42,29 @@ import { AST_NODE_TYPES } from './ts-estree';
 
 const SyntaxKind = ts.SyntaxKind;
 
+const KEYS_TO_NOT_COPY = new Set([
+  '_children',
+  'decorators',
+  'end',
+  'flags',
+  'heritageClauses',
+  'illegalDecorators',
+  'jsDoc',
+  'kind',
+  'locals',
+  'localSymbol',
+  'modifierFlagsCache',
+  'modifiers',
+  'nextContainer',
+  'parent',
+  'pos',
+  'symbol',
+  'transformFlags',
+  'type',
+  'typeArguments',
+  'typeParameters',
+]);
+
 export interface ConverterOptions {
   allowInvalidAST?: boolean;
   errorOnUnknownASTType?: boolean;
@@ -3019,31 +3042,6 @@ export class Converter {
     if (decorators?.length) {
       result.decorators = this.convertChildren(decorators);
     }
-
-    // keys we never want to clone from the base typescript node as they
-    // introduce garbage into our AST
-    const KEYS_TO_NOT_COPY = new Set([
-      '_children',
-      'decorators',
-      'end',
-      'flags',
-      'heritageClauses',
-      'illegalDecorators',
-      'jsDoc',
-      'kind',
-      'locals',
-      'localSymbol',
-      'modifierFlagsCache',
-      'modifiers',
-      'nextContainer',
-      'parent',
-      'pos',
-      'symbol',
-      'transformFlags',
-      'type',
-      'typeArguments',
-      'typeParameters',
-    ]);
 
     Object.entries<any>(node)
       .filter(([key]) => !KEYS_TO_NOT_COPY.has(key))
