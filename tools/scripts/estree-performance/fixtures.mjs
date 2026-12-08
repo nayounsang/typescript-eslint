@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
-import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 export function sha256(value) {
   return createHash('sha256').update(value).digest('hex');
@@ -16,9 +16,9 @@ export async function generateFixtures(directory) {
     const filePath = path.join(directory, name);
     await writeFile(filePath, content, 'utf8');
     records.push({
+      bytes: Buffer.byteLength(content),
       file: name,
       sha256: sha256(content),
-      bytes: Buffer.byteLength(content),
     });
     return filePath;
   }

@@ -51,7 +51,7 @@ test('generated target inputs match the pinned shapes and hashes', async () => {
     );
     assert.match(
       await readFile(path.join(directory, '2-multiline.ts'), 'utf8'),
-      /^const v000001 = \(\n  1\n\);\nconst v000002 = \(/,
+      /^const v000001 = \(\n {2}1\n\);\nconst v000002 = \(/,
     );
     assert.match(
       await readFile(path.join(directory, '3-generics-1000.ts'), 'utf8'),
@@ -62,6 +62,6 @@ test('generated target inputs match the pinned shapes and hashes', async () => {
       /^\/\* leading \*\/ const v000001 = <div>\{`text`\}\{\/x\/.test\('x'\) \/\* inside \*\/\}<\/div>; \/\/ trailing/,
     );
   } finally {
-    await rm(directory, { recursive: true, force: true });
+    await rm(directory, { force: true, recursive: true });
   }
 });

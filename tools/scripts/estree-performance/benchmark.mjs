@@ -1,11 +1,11 @@
-import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { readFile, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { cpus, platform, release, arch, availableParallelism } from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
-import { readFile, writeFile } from 'node:fs/promises';
 
 const scriptPath = fileURLToPath(import.meta.url);
 const sha256 = value => createHash('sha256').update(value).digest('hex');
@@ -73,8 +73,8 @@ async function worker(args) {
     const tseslint = requireFromRoot('typescript-eslint');
     const eslint = new ESLint({
       cache: false,
-      cwd: root,
       concurrency: 'off',
+      cwd: root,
       overrideConfig: [js.configs.recommended, ...tseslint.configs.recommended],
       overrideConfigFile: true,
     });
@@ -84,17 +84,17 @@ async function worker(args) {
     );
     const diagnostics = results.flatMap(result =>
       result.messages.map(message => ({
+        column: message.column,
+        endColumn: message.endColumn,
+        endLine: message.endLine,
+        fatal: message.fatal,
         file:
           relativeByPath.get(result.filePath) ?? path.basename(result.filePath),
+        line: message.line,
+        message: message.message,
+        messageId: message.messageId,
         ruleId: message.ruleId,
         severity: message.severity,
-        messageId: message.messageId,
-        message: message.message,
-        line: message.line,
-        column: message.column,
-        endLine: message.endLine,
-        endColumn: message.endColumn,
-        fatal: message.fatal,
       })),
     );
     diagnostics.sort((left, right) =>
@@ -104,9 +104,9 @@ async function worker(args) {
     );
     process.stdout.write(
       `${JSON.stringify({
-        fileCount: files.length,
         diagnosticCount: diagnostics.length,
         diagnosticsHash: sha256(JSON.stringify(diagnostics)),
+        fileCount: files.length,
       })}\n`,
     );
     return;
@@ -118,9 +118,9 @@ async function worker(args) {
     const started = performance.now();
     const { ast, services } = parser.parseAndGenerateServices(source, {
       filePath: file.path,
-      project: false,
-      preserveNodeMaps: true,
       loc: true,
+      preserveNodeMaps: true,
+      project: false,
       range: true,
     });
     if (scenario === 'first-get') {
@@ -140,10 +140,10 @@ async function worker(args) {
     }
     process.stdout.write(
       `${JSON.stringify({
-        fileCount: 1,
-        operationMs: performance.now() - started,
-        maxRssKiB: process.resourceUsage().maxRSS,
         declarationCount: ast.body.length,
+        fileCount: 1,
+        maxRssKiB: process.resourceUsage().maxRSS,
+        operationMs: performance.now() - started,
       })}\n`,
     );
     return;
@@ -176,9 +176,9 @@ async function worker(args) {
     process.stdout.write(
       `${JSON.stringify({
         fileCount: 1,
+        maxRssKiB: process.resourceUsage().maxRSS,
         operationMs: performance.now() - started,
         repeat,
-        maxRssKiB: process.resourceUsage().maxRSS,
       })}\n`,
     );
     return;
@@ -196,8 +196,8 @@ async function worker(args) {
       comment: comments,
       filePath: file.path,
       loc: true,
-      project: false,
       preserveNodeMaps: false,
+      project: false,
       range: true,
       tokens,
     });
@@ -257,24 +257,24 @@ function runWorker(root, scenario, inputManifest) {
 function scenariosFor(task, corpusManifest, corpusDirectory, fixtureManifests) {
   const common = [
     {
-      name: 'vscode-parse-no-type-info',
-      mode: 'parse',
-      manifest: corpusManifest,
       corpusDirectory,
+      manifest: corpusManifest,
+      mode: 'parse',
+      name: 'vscode-parse-no-type-info',
       verify: true,
     },
     {
-      name: 'vscode-eslint-recommended',
-      mode: 'eslint',
-      manifest: corpusManifest,
       corpusDirectory,
+      manifest: corpusManifest,
+      mode: 'eslint',
+      name: 'vscode-eslint-recommended',
       verify: true,
     },
   ];
   const parseTarget = (name, file) => ({
-    name,
-    mode: 'parse',
     manifest: fixtureManifests[file],
+    mode: 'parse',
+    name,
     verify: true,
   });
 
@@ -290,31 +290,31 @@ function scenariosFor(task, corpusManifest, corpusDirectory, fixtureManifests) {
       parseTarget('generic-token-lookup-10k', '3-generics-10000.ts'),
     ],
     4: ['not-queried', 'first-get', 'all-declarations'].map(scenario => ({
-      name: `node-maps-${scenario}-10k`,
-      mode: 'node-maps',
-      scenario,
       manifest: fixtureManifests['4-node-maps.ts'],
+      mode: 'node-maps',
+      name: `node-maps-${scenario}-10k`,
+      scenario,
     })),
     5: [
-      { name: 'tokens-only-1k', tokens: true, comments: false },
-      { name: 'comments-only-1k', tokens: false, comments: true },
-      { name: 'tokens-and-comments-1k', tokens: true, comments: true },
+      { comments: false, name: 'tokens-only-1k', tokens: true },
+      { comments: true, name: 'comments-only-1k', tokens: false },
+      { comments: true, name: 'tokens-and-comments-1k', tokens: true },
       {
+        comments: false,
         name: 'tokens-and-comments-disabled-1k',
         tokens: false,
-        comments: false,
       },
     ].map(options => ({
       ...options,
-      mode: 'parse',
       manifest: fixtureManifests['5-tokens-comments.tsx'],
+      mode: 'parse',
       verify: true,
     })),
     6: [
       {
-        name: 'deeply-copy-10k',
-        mode: 'copy',
         manifest: fixtureManifests['6-deeply-copy.ts'],
+        mode: 'copy',
+        name: 'deeply-copy-10k',
         repeat: 10_000,
       },
     ],
@@ -360,13 +360,13 @@ async function benchmarkScenario(scenario, baseRoot, changeRoot) {
   for (const [revision, root] of order) {
     const measurement = runWorker(root, scenario, scenario.manifest);
     raw.push({
-      revision,
-      processWallMs: measurement.wallMs,
       measuredMs: measurement.operationMs ?? measurement.wallMs,
-      ...(measurement.maxRssKiB === undefined
+      processWallMs: measurement.wallMs,
+      revision,
+      ...(measurement.maxRssKiB == null
         ? {}
         : { maxRssKiB: measurement.maxRssKiB }),
-      ...(measurement.fileCount === undefined
+      ...(measurement.fileCount == null
         ? {}
         : { fileCount: measurement.fileCount }),
     });
@@ -379,22 +379,22 @@ async function benchmarkScenario(scenario, baseRoot, changeRoot) {
     .filter(run => run.revision === 'change')
     .map(run => run.measuredMs);
   return {
-    name: scenario.name,
-    options: {
-      mode: scenario.mode,
-      tokens: scenario.tokens ?? false,
-      comments: scenario.comments ?? false,
-      nodeMapScenario: scenario.scenario,
-    },
+    base: { medianMs: median(baseTimes), rawMs: baseTimes },
+    change: { medianMs: median(changeTimes), rawMs: changeTimes },
+    improvementPercent: calculateChange(median(baseTimes), median(changeTimes)),
     measuredValue:
       scenario.mode === 'node-maps' || scenario.mode === 'copy'
         ? 'operationMs'
         : 'processWallMs',
-    verification,
-    base: { rawMs: baseTimes, medianMs: median(baseTimes) },
-    change: { rawMs: changeTimes, medianMs: median(changeTimes) },
-    improvementPercent: calculateChange(median(baseTimes), median(changeTimes)),
+    name: scenario.name,
+    options: {
+      comments: scenario.comments ?? false,
+      mode: scenario.mode,
+      nodeMapScenario: scenario.scenario,
+      tokens: scenario.tokens ?? false,
+    },
     raw,
+    verification,
   };
 }
 
@@ -472,43 +472,43 @@ async function runBenchmark() {
     },
   ).trim();
   const result = {
-    task,
-    harnessSha: execFileSync('git', ['rev-parse', 'HEAD'], {
-      cwd: path.dirname(scriptPath),
-      encoding: 'utf8',
-    }).trim(),
     baseSha,
     changeSha,
     corpus: {
-      repository: corpusManifest.repository,
-      revision: corpusManifest.revision,
       fileCount: corpusManifest.files.length,
       manifestSha256: corpusManifest.manifestSha256,
+      repository: corpusManifest.repository,
+      revision: corpusManifest.revision,
     },
-    targetInputs: fixtures,
     environment: {
-      node: process.version,
-      platform: platform(),
-      release: release(),
       arch: arch(),
-      cpu: cpus()[0]?.model,
-      logicalCpus: availableParallelism(),
-      runnerOs: process.env.RUNNER_OS,
-      runnerName: process.env.RUNNER_NAME,
-      baseTypeScript: packageJson(baseRoot, 'typescript').version,
-      changeTypeScript: packageJson(changeRoot, 'typescript').version,
       baseESLint: packageJson(baseRoot, 'eslint').version,
-      changeESLint: packageJson(changeRoot, 'eslint').version,
       baseParserModule: path.join(
         baseRoot,
         'packages/typescript-estree/dist/index.js',
       ),
+      baseTypeScript: packageJson(baseRoot, 'typescript').version,
+      changeESLint: packageJson(changeRoot, 'eslint').version,
       changeParserModule: path.join(
         changeRoot,
         'packages/typescript-estree/dist/index.js',
       ),
+      changeTypeScript: packageJson(changeRoot, 'typescript').version,
+      cpu: cpus()[0]?.model,
+      logicalCpus: availableParallelism(),
+      node: process.version,
+      platform: platform(),
+      release: release(),
+      runnerName: process.env.RUNNER_NAME,
+      runnerOs: process.env.RUNNER_OS,
     },
+    harnessSha: execFileSync('git', ['rev-parse', 'HEAD'], {
+      cwd: path.dirname(scriptPath),
+      encoding: 'utf8',
+    }).trim(),
     scenarios: results,
+    targetInputs: fixtures,
+    task,
   };
   await writeFile(outputPath, `${JSON.stringify(result, null, 2)}\n`);
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
@@ -549,18 +549,18 @@ async function createCorpusManifest() {
     entries.push({ path: file, sha256: sha256(content) });
   }
   const manifest = {
+    files: entries,
+    include: ['src/vs/editor/**/*.ts', 'src/vs/base/**/*.ts'],
+    manifestSha256: sha256(JSON.stringify(entries)),
     repository: 'microsoft/vscode',
     revision,
-    include: ['src/vs/editor/**/*.ts', 'src/vs/base/**/*.ts'],
-    files: entries,
-    manifestSha256: sha256(JSON.stringify(entries)),
   };
   await writeFile(outputPath, `${JSON.stringify(manifest, null, 2)}\n`);
   process.stdout.write(
     `${JSON.stringify({
-      revision,
       fileCount: entries.length,
       manifestSha256: manifest.manifestSha256,
+      revision,
     })}\n`,
   );
 }
