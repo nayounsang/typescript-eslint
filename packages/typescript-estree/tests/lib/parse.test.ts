@@ -965,34 +965,34 @@ describe('tokens and comments', () => {
     if (options.tokens) {
       expect(ast.tokens).toStrictEqual([
         {
-          type: 'Keyword',
-          value: 'const',
+          loc: { end: { column: 19, line: 1 }, start: { column: 14, line: 1 } },
           range: [14, 19],
-          loc: { start: { line: 1, column: 14 }, end: { line: 1, column: 19 } },
+          type: parser.AST_TOKEN_TYPES.Keyword,
+          value: 'const',
         },
         {
-          type: 'Identifier',
-          value: 'value',
+          loc: { end: { column: 25, line: 1 }, start: { column: 20, line: 1 } },
           range: [20, 25],
-          loc: { start: { line: 1, column: 20 }, end: { line: 1, column: 25 } },
+          type: parser.AST_TOKEN_TYPES.Identifier,
+          value: 'value',
         },
         {
-          type: 'Punctuator',
-          value: '=',
+          loc: { end: { column: 27, line: 1 }, start: { column: 26, line: 1 } },
           range: [26, 27],
-          loc: { start: { line: 1, column: 26 }, end: { line: 1, column: 27 } },
+          type: parser.AST_TOKEN_TYPES.Punctuator,
+          value: '=',
         },
         {
-          type: 'Numeric',
-          value: '1',
+          loc: { end: { column: 29, line: 1 }, start: { column: 28, line: 1 } },
           range: [28, 29],
-          loc: { start: { line: 1, column: 28 }, end: { line: 1, column: 29 } },
+          type: parser.AST_TOKEN_TYPES.Numeric,
+          value: '1',
         },
         {
-          type: 'Punctuator',
-          value: ';',
+          loc: { end: { column: 30, line: 1 }, start: { column: 29, line: 1 } },
           range: [29, 30],
-          loc: { start: { line: 1, column: 29 }, end: { line: 1, column: 30 } },
+          type: parser.AST_TOKEN_TYPES.Punctuator,
+          value: ';',
         },
       ]);
     } else {
@@ -1001,10 +1001,10 @@ describe('tokens and comments', () => {
     if (options.comment) {
       expect(ast.comments).toStrictEqual([
         {
-          type: 'Block',
-          value: ' comment ',
+          loc: { end: { column: 13, line: 1 }, start: { column: 0, line: 1 } },
           range: [0, 13],
-          loc: { start: { line: 1, column: 0 }, end: { line: 1, column: 13 } },
+          type: parser.AST_TOKEN_TYPES.Block,
+          value: ' comment ',
         },
       ]);
     } else {

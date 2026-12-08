@@ -173,14 +173,6 @@ export function isComment(node: ts.Node): boolean {
 }
 
 /**
- * Returns true if the given ts.Node is a JSDoc comment
- */
-function isJSDocComment(node: ts.Node): node is ts.JSDoc {
-  // eslint-disable-next-line @typescript-eslint/no-deprecated -- SyntaxKind.JSDoc was only added in TS4.7 so we can't use it yet
-  return node.kind === SyntaxKind.JSDocComment;
-}
-
-/**
  * Returns the binary expression type of the given ts.Token
  */
 export function getBinaryExpressionType(operator: ts.BinaryOperatorToken):
@@ -327,15 +319,6 @@ export function getRange(
   ast: ts.SourceFile,
 ): [number, number] {
   return [node.getStart(ast), node.getEnd()];
-}
-
-/**
- * Returns true if a given ts.Node is a token
- */
-function isToken(node: ts.Node): node is ts.Token<ts.TokenSyntaxKind> {
-  return (
-    node.kind >= SyntaxKind.FirstToken && node.kind <= SyntaxKind.LastToken
-  );
 }
 
 /**
