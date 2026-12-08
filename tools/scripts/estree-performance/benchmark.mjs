@@ -135,7 +135,7 @@ async function worker(args) {
           throw new Error(`A node map entry is missing for ${node.type}.`);
         }
       }
-    } else if (scenario !== 'unqueried') {
+    } else if (scenario !== 'not-queried') {
       throw new Error(`Unknown node-map scenario: ${scenario}`);
     }
     process.stdout.write(
@@ -289,7 +289,7 @@ function scenariosFor(task, corpusManifest, corpusDirectory, fixtureManifests) {
       parseTarget('generic-token-lookup-5k', '3-generics-5000.ts'),
       parseTarget('generic-token-lookup-10k', '3-generics-10000.ts'),
     ],
-    4: ['unqueried', 'first-get', 'all-declarations'].map(scenario => ({
+    4: ['not-queried', 'first-get', 'all-declarations'].map(scenario => ({
       name: `node-maps-${scenario}-10k`,
       mode: 'node-maps',
       scenario,
