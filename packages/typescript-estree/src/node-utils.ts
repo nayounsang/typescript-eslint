@@ -773,7 +773,7 @@ export function convertTokensAndComments(
   const notJsx = ast.languageVariant !== ts.LanguageVariant.JSX;
   let currentParent: ts.Node = ast;
   let currentPos = 0;
-  let emitTokens = includeTokens;
+  const emitTokens = includeTokens;
 
   function addToken(kind: ts.SyntaxKind, token: TSESTree.Token): void {
     if (kind === SyntaxKind.LessThanToken) {
@@ -891,14 +891,6 @@ export function convertTokensAndComments(
     if (isJSDocCommentContainingNode(node)) {
       node.forEachChild(walk);
       return;
-    }
-
-    const jsDoc = (node as { jsDoc?: ts.JSDoc[] } & ts.Node).jsDoc;
-    if (includeComments && jsDoc) {
-      const previousEmitTokens = emitTokens;
-      emitTokens = false;
-      jsDoc.forEach(walk);
-      emitTokens = previousEmitTokens;
     }
 
     currentParent = node;

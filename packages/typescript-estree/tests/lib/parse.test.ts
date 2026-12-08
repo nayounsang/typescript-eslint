@@ -950,6 +950,21 @@ x
 });
 
 describe('tokens and comments', () => {
+  it('collects JSDoc comments without scanning their parsed children as code', () => {
+    const ast = parser.parse(
+      '/** @deprecated Use apiV2 instead. */ declare function apiV1(): Promise<string>;',
+      {
+        comment: true,
+        filePath: 'file.ts',
+        project: false,
+      },
+    );
+
+    expect(ast.comments).toHaveLength(1);
+    expect(ast.comments[0].type).toBe(parser.AST_TOKEN_TYPES.Block);
+    expect(ast.comments[0].value).toContain('apiV2');
+  });
+
   it.each([
     { comment: false, tokens: false },
     { comment: false, tokens: true },
