@@ -226,10 +226,58 @@ export function getLineAndCharacterFor(
   pos: number,
   ast: ts.SourceFile,
 ): TSESTree.Position {
-  const loc = ast.getLineAndCharacterOfPosition(pos);
+  const lineStarts = ast.getLineStarts();
+  const line = findLine(lineStarts, pos, 0);
   return {
-    column: loc.character,
-    line: loc.line + 1,
+    column: pos - lineStarts[line],
+    line: line + 1,
+  };
+}
+
+function findLine(
+  lineStarts: readonly number[],
+  pos: number,
+  from: number,
+): number {
+  const count = lineStarts.length;
+  let low = from;
+  let step = 1;
+  let high = low + step;
+  // Exponential search brackets nearby positions before the binary search.
+  while (high < count && lineStarts[high] <= pos) {
+    low = high;
+    step *= 2;
+    high = low + step;
+  }
+  if (high > count) {
+    high = count;
+  }
+  while (low + 1 < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (lineStarts[middle] <= pos) {
+      low = middle;
+    } else {
+      high = middle;
+    }
+  }
+  return low;
+}
+
+function getLocForPositions(
+  start: number,
+  end: number,
+  lineStarts: readonly number[],
+  lineHint = 0,
+): TSESTree.SourceLocation {
+  const startLine = findLine(
+    lineStarts,
+    start,
+    lineStarts[lineHint] <= start ? lineHint : 0,
+  );
+  const endLine = findLine(lineStarts, end, end >= start ? startLine : 0);
+  return {
+    end: { column: end - lineStarts[endLine], line: endLine + 1 },
+    start: { column: start - lineStarts[startLine], line: startLine + 1 },
   };
 }
 
@@ -241,8 +289,7 @@ export function getLocFor(
   range: TSESTree.Range,
   ast: ts.SourceFile,
 ): TSESTree.SourceLocation {
-  const [start, end] = range.map(pos => getLineAndCharacterFor(pos, ast));
-  return { end, start };
+  return getLocForPositions(range[0], range[1], ast.getLineStarts());
 }
 
 /**
