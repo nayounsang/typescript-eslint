@@ -69,12 +69,13 @@ jobs:
           TASK3_INPUT: ${{ inputs.task_3_sha }}
           CHANGE_INPUT: ${{ inputs[matrix.sha_input] }}
         run: |
+          [[ "$BASE_INPUT" =~ ^[0-9a-fA-F]{40}$ ]]
+          [[ "$TASK3_INPUT" =~ ^[0-9a-fA-F]{40}$ ]]
+          [[ "$CHANGE_INPUT" =~ ^[0-9a-fA-F]{40}$ ]]
           base_sha="$BASE_INPUT"
           if [[ "$TASK" == "5" ]]; then
             base_sha="$TASK3_INPUT"
           fi
-          test -n "$base_sha"
-          test -n "$CHANGE_INPUT"
           echo "base_sha=$base_sha" >> "$GITHUB_OUTPUT"
           echo "change_sha=$CHANGE_INPUT" >> "$GITHUB_OUTPUT"
 
