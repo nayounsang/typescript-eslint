@@ -54,6 +54,27 @@ export async function generateFixtures(directory) {
     );
   }
 
+  // The generated files described in #13154: many top-level statements that
+  // each contain type arguments, type parameters or an export.
+  for (const count of [10_000, 40_000]) {
+    await write(
+      `3-13154-functions-${count}.ts`,
+      Array.from(
+        { length: count },
+        (_, index) =>
+          `function f${String(index + 1).padStart(6, '0')}<T>(x: Map<string, T>): Promise<T> { return g<T>(x); }`,
+      ).join('\n'),
+    );
+    await write(
+      `3-13154-exports-${count}.ts`,
+      Array.from(
+        { length: count },
+        (_, index) =>
+          `export const a${String(index + 1).padStart(6, '0')}: Array<number> = [];`,
+      ).join('\n'),
+    );
+  }
+
   await write('4-node-maps.ts', declarations.join('\n'));
   await write(
     '5-tokens-comments.tsx',

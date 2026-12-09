@@ -1,5 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { realpathSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { cpus, platform, release, arch, availableParallelism } from 'node:os';
@@ -10,10 +11,105 @@ import { fileURLToPath } from 'node:url';
 const scriptPath = fileURLToPath(import.meta.url);
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 
-export function stringifyAst(ast) {
-  return JSON.stringify(ast, (_key, value) =>
-    typeof value === 'bigint' ? { $bigint: value.toString() } : value,
+/**
+ * Serializes values so that two equal ASTs always produce the same string:
+ * keys are sorted, and BigInt and RegExp values are tagged.
+ */
+function canonicalReplacer(_key, value) {
+  if (typeof value === 'bigint') {
+    return { $bigint: value.toString() };
+  }
+  if (value instanceof RegExp) {
+    return { $regexp: String(value) };
+  }
+  if (value != null && typeof value === 'object' && !Array.isArray(value)) {
+    const sorted = {};
+    for (const key of Object.keys(value).sort()) {
+      sorted[key] = value[key];
+    }
+    return sorted;
+  }
+  return value;
+}
+
+export function stringifyAst(ast, replacer = canonicalReplacer) {
+  return JSON.stringify(ast, replacer);
+}
+
+/**
+ * Hashes a Program node, including its tokens and comments. The large arrays
+ * are hashed item by item so that no single string gets close to the V8 limit.
+ */
+export function updateAstHash(hash, ast) {
+  const { body, comments, tokens, ...rest } = ast;
+  hash.update(stringifyAst(rest));
+  for (const [name, items] of [
+    ['body', body],
+    ['comments', comments],
+    ['tokens', tokens],
+  ]) {
+    hash.update(`|${name}:${items == null ? 'none' : items.length}|`);
+    for (const item of items ?? []) {
+      hash.update(stringifyAst(item));
+    }
+  }
+}
+
+const NON_NODE_KEYS = new Set(['comments', 'loc', 'parent', 'range', 'tokens']);
+
+function* walkNodes(root) {
+  const stack = [root];
+  while (stack.length > 0) {
+    const node = stack.pop();
+    yield node;
+    const children = [];
+    for (const key of Object.keys(node).sort()) {
+      if (NON_NODE_KEYS.has(key)) {
+        continue;
+      }
+      const value = node[key];
+      for (const child of Array.isArray(value) ? value : [value]) {
+        if (
+          child != null &&
+          typeof child === 'object' &&
+          typeof child.type === 'string'
+        ) {
+          children.push(child);
+        }
+      }
+    }
+    for (let index = children.length - 1; index >= 0; index--) {
+      stack.push(children[index]);
+    }
+  }
+}
+
+/**
+ * Hashes what both node maps answer for every ESTree node of an AST: the
+ * TypeScript node it maps to, and the ESTree node that maps back.
+ */
+export function updateNodeMapHash(hash, ast, services) {
+  const toTs = services?.esTreeNodeToTSNodeMap;
+  const toEs = services?.tsNodeToESTreeNodeMap;
+  if (!toTs || !toEs) {
+    throw new Error('The parser services did not provide both node maps.');
+  }
+  hash.update(
+    JSON.stringify([toTs instanceof WeakMap, toEs instanceof WeakMap]),
   );
+  for (const node of walkNodes(ast)) {
+    const tsNode = toTs.get(node);
+    const back = tsNode == null ? undefined : toEs.get(tsNode);
+    hash.update(
+      JSON.stringify([
+        node.type,
+        node.range,
+        toTs.has(node),
+        tsNode == null ? null : [tsNode.kind, tsNode.pos, tsNode.end],
+        back == null ? null : [back.type, back.range, back === node],
+      ]),
+    );
+  }
 }
 
 function option(name, args = process.argv.slice(3)) {
@@ -29,6 +125,11 @@ function median(values) {
     : (sorted[middle - 1] + sorted[middle]) / 2;
 }
 
+function mean(values) {
+  return values.reduce((sum, value) => sum + value, 0) / values.length;
+}
+
+// Positive when the change is faster.
 function calculateChange(base, change) {
   return ((base - change) / base) * 100;
 }
@@ -58,6 +159,77 @@ function makeFileManifest(records, directory) {
   };
 }
 
+/**
+ * Checks that exactly one copy of the converter was loaded, and that it comes
+ * from the checkout under test, so a result can never be measured against the
+ * wrong build.
+ */
+function assertLoadedConverter(requireFromRoot, root) {
+  const expected = realpathSync(
+    path.join(root, 'packages/typescript-estree/dist/convert.js'),
+  );
+  const loaded = Object.keys(requireFromRoot.cache)
+    .filter(key => /typescript-estree[\\/]dist[\\/]convert\.js$/.test(key))
+    .map(key => realpathSync(key));
+  if (loaded.length !== 1 || loaded[0] !== expected) {
+    throw new Error(
+      `Expected only ${expected} to be loaded, but found: ${loaded.join(', ')}`,
+    );
+  }
+  return expected;
+}
+
+function createEslintConfig(name, requireFromRoot) {
+  const js = requireFromRoot('@eslint/js');
+  const tseslint = requireFromRoot('typescript-eslint');
+  const parserConfig = {
+    files: ['**/*.ts'],
+    languageOptions: { parser: tseslint.parser },
+  };
+  switch (name) {
+    case 'no-rules':
+      return [parserConfig];
+    case 'recommended':
+      return [js.configs.recommended, ...tseslint.configs.recommended];
+    case 'all-core':
+      return [
+        parserConfig,
+        { files: ['**/*.ts'], rules: js.configs.all.rules },
+      ];
+    default:
+      throw new Error(`Unknown ESLint configuration: ${name}`);
+  }
+}
+
+/**
+ * `deeplyCopy` output still contains TypeScript nodes, which point back at
+ * their parents. `modifierFlagsCache` is TypeScript's own cache, and the
+ * modifier fast path intentionally stops filling it.
+ */
+function createCopyReplacer() {
+  const seen = new WeakSet();
+  return (key, value) => {
+    if (key === 'modifierFlagsCache' || key === 'parent') {
+      return undefined;
+    }
+    if (value != null && typeof value === 'object') {
+      if (seen.has(value)) {
+        return '[Seen]';
+      }
+      seen.add(value);
+    }
+    return canonicalReplacer(key, value);
+  };
+}
+
+function resourceMetrics() {
+  return { maxRssKiB: process.resourceUsage().maxRSS };
+}
+
+function writeResult(result) {
+  process.stdout.write(`${JSON.stringify(result)}\n`);
+}
+
 async function worker(args) {
   const mode = option('mode', args);
   const root = path.resolve(option('root', args));
@@ -65,9 +237,13 @@ async function worker(args) {
   const scenario = option('scenario', args);
   const tokens = option('tokens', args) === 'true';
   const comments = option('comments', args) === 'true';
+  const nodeMaps = option('node-maps', args) === 'true';
+  const verify = option('verify', args) === 'true';
+  const eslintConfig = option('eslint-config', args);
   const repeat = Number(option('repeat', args) ?? 10_000);
   const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
-  const files = getFiles(manifest, option('corpus-dir', args) ?? '');
+  const corpusDirectory = path.resolve(option('corpus-dir', args) ?? '.');
+  const files = getFiles(manifest, corpusDirectory);
   const requireFromRoot = createRequire(path.join(root, 'package.json'));
   const parser = requireFromRoot(
     path.join(root, 'packages/typescript-estree/dist/index.js'),
@@ -75,16 +251,34 @@ async function worker(args) {
 
   if (mode === 'eslint') {
     const { ESLint } = requireFromRoot('eslint');
-    const js = requireFromRoot('@eslint/js');
-    const tseslint = requireFromRoot('typescript-eslint');
+    // The corpus lives outside the checkouts under test, and flat config
+    // ignores every file outside of its base path.
     const eslint = new ESLint({
       cache: false,
       concurrency: 'off',
-      cwd: root,
-      overrideConfig: [js.configs.recommended, ...tseslint.configs.recommended],
+      cwd: corpusDirectory,
+      overrideConfig: createEslintConfig(eslintConfig, requireFromRoot),
       overrideConfigFile: true,
     });
+    const started = performance.now();
     const results = await eslint.lintFiles(files.map(file => file.path));
+    const operationMs = performance.now() - started;
+
+    let ignoredFileCount = 0;
+    let fatalCount = 0;
+    for (const result of results) {
+      if (result.messages.some(m => m.message.startsWith('File ignored'))) {
+        ignoredFileCount++;
+      }
+      fatalCount += result.messages.filter(m => m.fatal).length;
+    }
+    if (results.length !== files.length || ignoredFileCount > 0) {
+      throw new Error(
+        `ESLint did not lint every file: ${results.length} results for ` +
+          `${files.length} files, ${ignoredFileCount} ignored.`,
+      );
+    }
+
     const relativeByPath = new Map(
       files.map(file => [file.path, file.relativePath]),
     );
@@ -108,13 +302,16 @@ async function worker(args) {
         `${right.file}:${right.line}:${right.column}:${right.ruleId}`,
       ),
     );
-    process.stdout.write(
-      `${JSON.stringify({
-        diagnosticCount: diagnostics.length,
-        diagnosticsHash: sha256(JSON.stringify(diagnostics)),
-        fileCount: files.length,
-      })}\n`,
-    );
+    writeResult({
+      converterModule: assertLoadedConverter(requireFromRoot, root),
+      diagnosticCount: diagnostics.length,
+      fatalCount,
+      fileCount: files.length,
+      ignoredFileCount,
+      operationMs,
+      outputHash: sha256(JSON.stringify(diagnostics)),
+      ...resourceMetrics(),
+    });
     return;
   }
 
@@ -144,14 +341,23 @@ async function worker(args) {
     } else if (scenario !== 'not-queried') {
       throw new Error(`Unknown node-map scenario: ${scenario}`);
     }
-    process.stdout.write(
-      `${JSON.stringify({
-        declarationCount: ast.body.length,
-        fileCount: 1,
-        maxRssKiB: process.resourceUsage().maxRSS,
-        operationMs: performance.now() - started,
-      })}\n`,
-    );
+    const operationMs = performance.now() - started;
+    const metrics = resourceMetrics();
+    let outputHash;
+    if (verify) {
+      const hash = createHash('sha256');
+      updateAstHash(hash, ast);
+      updateNodeMapHash(hash, ast, services);
+      outputHash = hash.digest('hex');
+    }
+    writeResult({
+      converterModule: assertLoadedConverter(requireFromRoot, root),
+      declarationCount: ast.body.length,
+      fileCount: 1,
+      operationMs,
+      outputHash,
+      ...metrics,
+    });
     return;
   }
 
@@ -179,49 +385,79 @@ async function worker(args) {
     for (let index = 0; index < repeat; index++) {
       convertProgram();
     }
-    process.stdout.write(
-      `${JSON.stringify({
-        fileCount: 1,
-        maxRssKiB: process.resourceUsage().maxRSS,
-        operationMs: performance.now() - started,
-        repeat,
-      })}\n`,
-    );
+    const operationMs = performance.now() - started;
+    const metrics = resourceMetrics();
+    let outputHash;
+    if (verify) {
+      outputHash = sha256(stringifyAst(convertProgram(), createCopyReplacer()));
+    }
+    writeResult({
+      converterModule: assertLoadedConverter(requireFromRoot, root),
+      fileCount: 1,
+      operationMs,
+      outputHash,
+      repeat,
+      ...metrics,
+    });
     return;
   }
 
-  const verify = mode === 'verify-parse';
-  if (mode !== 'parse' && !verify) {
+  if (mode !== 'parse') {
     throw new Error(`Unknown worker mode: ${mode}`);
   }
 
-  const outputHash = verify ? createHash('sha256') : undefined;
+  // Read every file first so that only parsing is timed.
+  const sources = [];
   for (const file of files) {
-    const source = await readFile(file.path, 'utf8');
-    const ast = parser.parse(source, {
+    sources.push(await readFile(file.path, 'utf8'));
+  }
+  const parse = index => {
+    const options = {
       comment: comments,
-      filePath: file.path,
+      filePath: files[index].path,
       loc: true,
-      preserveNodeMaps: false,
+      preserveNodeMaps: nodeMaps,
       project: false,
       range: true,
       tokens,
-    });
-    if (verify) {
-      outputHash.update(file.relativePath);
-      outputHash.update(stringifyAst(ast));
+    };
+    return nodeMaps
+      ? parser.parseAndGenerateServices(sources[index], options)
+      : { ast: parser.parse(sources[index], options) };
+  };
+
+  if (verify) {
+    const hash = createHash('sha256');
+    for (let index = 0; index < files.length; index++) {
+      const { ast, services } = parse(index);
+      hash.update(files[index].relativePath);
+      updateAstHash(hash, ast);
+      if (nodeMaps) {
+        updateNodeMapHash(hash, ast, services);
+      }
     }
+    writeResult({
+      converterModule: assertLoadedConverter(requireFromRoot, root),
+      fileCount: files.length,
+      outputHash: hash.digest('hex'),
+    });
+    return;
   }
 
-  process.stdout.write(
-    `${JSON.stringify({
-      fileCount: files.length,
-      ...(verify ? { astHash: outputHash.digest('hex') } : {}),
-    })}\n`,
-  );
+  const started = performance.now();
+  for (let index = 0; index < files.length; index++) {
+    parse(index);
+  }
+  const operationMs = performance.now() - started;
+  writeResult({
+    converterModule: assertLoadedConverter(requireFromRoot, root),
+    fileCount: files.length,
+    operationMs,
+    ...resourceMetrics(),
+  });
 }
 
-function runWorker(root, scenario, inputManifest) {
+function runWorker(root, scenario, inputManifest, verify) {
   const commandArgs = [
     scriptPath,
     'worker',
@@ -237,9 +473,16 @@ function runWorker(root, scenario, inputManifest) {
     String(scenario.tokens ?? false),
     '--comments',
     String(scenario.comments ?? false),
+    '--node-maps',
+    String(scenario.nodeMaps ?? false),
+    '--verify',
+    String(verify),
     '--repeat',
     String(scenario.repeat ?? 10_000),
   ];
+  if (scenario.eslintConfig) {
+    commandArgs.push('--eslint-config', scenario.eslintConfig);
+  }
   if (scenario.corpusDirectory) {
     commandArgs.push('--corpus-dir', scenario.corpusDirectory);
   }
@@ -261,30 +504,58 @@ function runWorker(root, scenario, inputManifest) {
 }
 
 function scenariosFor(task, corpusManifest, corpusDirectory, fixtureManifests) {
+  const corpus = {
+    corpusDirectory,
+    manifest: corpusManifest,
+    verify: true,
+  };
   const common = [
+    // Tokens, comments and node maps off: the conversion path of the
+    // targeted fixtures.
+    { ...corpus, mode: 'parse', name: 'vscode-parse-bare' },
+    // The options ESLint passes to the parser.
     {
-      corpusDirectory,
-      manifest: corpusManifest,
+      ...corpus,
+      comments: true,
       mode: 'parse',
-      name: 'vscode-parse-no-type-info',
-      verify: true,
+      name: 'vscode-parse-eslint-options',
+      nodeMaps: true,
+      tokens: true,
     },
     {
-      corpusDirectory,
-      manifest: corpusManifest,
+      ...corpus,
+      eslintConfig: 'no-rules',
+      mode: 'eslint',
+      name: 'vscode-eslint-no-rules',
+    },
+    {
+      ...corpus,
+      eslintConfig: 'recommended',
       mode: 'eslint',
       name: 'vscode-eslint-recommended',
-      verify: true,
     },
+    ...(task === 'all'
+      ? [
+          {
+            ...corpus,
+            eslintConfig: 'all-core',
+            mode: 'eslint',
+            name: 'vscode-eslint-all-core-rules',
+          },
+        ]
+      : []),
   ];
-  const parseTarget = (name, file) => ({
+  const parseTarget = (name, file, options = {}) => ({
+    ...options,
     manifest: fixtureManifests[file],
     mode: 'parse',
     name,
     verify: true,
   });
+  // The parse options of the reproduction in #13154.
+  const generated = { comments: true, tokens: true };
 
-  const taskScenarios = {
+  const targeted = {
     1: [parseTarget('modifier-fast-path-10k', '1-modifiers.ts')],
     2: [
       parseTarget('source-locations-single-line-10k', '2-single-line.ts'),
@@ -294,12 +565,33 @@ function scenariosFor(task, corpusManifest, corpusDirectory, fixtureManifests) {
       parseTarget('generic-token-lookup-1k', '3-generics-1000.ts'),
       parseTarget('generic-token-lookup-5k', '3-generics-5000.ts'),
       parseTarget('generic-token-lookup-10k', '3-generics-10000.ts'),
+      parseTarget(
+        'generated-functions-10k',
+        '3-13154-functions-10000.ts',
+        generated,
+      ),
+      parseTarget(
+        'generated-functions-40k',
+        '3-13154-functions-40000.ts',
+        generated,
+      ),
+      parseTarget(
+        'generated-exports-10k',
+        '3-13154-exports-10000.ts',
+        generated,
+      ),
+      parseTarget(
+        'generated-exports-40k',
+        '3-13154-exports-40000.ts',
+        generated,
+      ),
     ],
     4: ['not-queried', 'first-get', 'all-declarations'].map(scenario => ({
       manifest: fixtureManifests['4-node-maps.ts'],
       mode: 'node-maps',
       name: `node-maps-${scenario}-10k`,
       scenario,
+      verify: true,
     })),
     5: [
       { comments: false, name: 'tokens-only-1k', tokens: true },
@@ -322,37 +614,46 @@ function scenariosFor(task, corpusManifest, corpusDirectory, fixtureManifests) {
         mode: 'copy',
         name: 'deeply-copy-10k',
         repeat: 10_000,
+        verify: true,
       },
     ],
   };
 
-  return [...common, ...taskScenarios[task]];
+  const taskScenarios =
+    task === 'all' ? Object.values(targeted).flat() : targeted[task];
+  if (!taskScenarios) {
+    throw new Error(`Unknown task: ${task}`);
+  }
+  return [...common, ...taskScenarios];
 }
 
 async function benchmarkScenario(scenario, baseRoot, changeRoot) {
   const verification = {};
   if (scenario.verify) {
-    const verifyMode = scenario.mode === 'eslint' ? 'eslint' : 'verify-parse';
-    const base = runWorker(
-      baseRoot,
-      { ...scenario, mode: verifyMode },
-      scenario.manifest,
-    );
-    const change = runWorker(
-      changeRoot,
-      { ...scenario, mode: verifyMode },
-      scenario.manifest,
-    );
-    const baseHash = base.astHash ?? base.diagnosticsHash;
-    const changeHash = change.astHash ?? change.diagnosticsHash;
-    if (baseHash !== changeHash) {
+    const base = runWorker(baseRoot, scenario, scenario.manifest, true);
+    const change = runWorker(changeRoot, scenario, scenario.manifest, true);
+    if (!base.outputHash || base.outputHash !== change.outputHash) {
       throw new Error(`${scenario.name} output differs between revisions.`);
     }
-    verification.outputHash = baseHash;
+    verification.outputHash = base.outputHash;
+    for (const key of [
+      'diagnosticCount',
+      'fatalCount',
+      'fileCount',
+      'ignoredFileCount',
+    ]) {
+      if (base[key] !== change[key]) {
+        throw new Error(`${scenario.name} ${key} differs between revisions.`);
+      }
+      if (base[key] != null) {
+        verification[key] = base[key];
+      }
+    }
   }
 
-  runWorker(baseRoot, scenario, scenario.manifest);
-  runWorker(changeRoot, scenario, scenario.manifest);
+  // The first run of each revision only warms the operating system's file cache.
+  runWorker(baseRoot, scenario, scenario.manifest, false);
+  runWorker(changeRoot, scenario, scenario.manifest, false);
 
   const order = [
     ['base', baseRoot],
@@ -363,39 +664,48 @@ async function benchmarkScenario(scenario, baseRoot, changeRoot) {
     ['change', changeRoot],
   ];
   const raw = [];
+  const converterModules = {};
   for (const [revision, root] of order) {
-    const measurement = runWorker(root, scenario, scenario.manifest);
+    const measurement = runWorker(root, scenario, scenario.manifest, false);
+    converterModules[revision] = measurement.converterModule;
     raw.push({
-      measuredMs: measurement.operationMs ?? measurement.wallMs,
+      measuredMs: measurement.operationMs,
       processWallMs: measurement.wallMs,
       revision,
       ...(measurement.maxRssKiB == null
         ? {}
         : { maxRssKiB: measurement.maxRssKiB }),
-      ...(measurement.fileCount == null
-        ? {}
-        : { fileCount: measurement.fileCount }),
     });
   }
 
-  const baseTimes = raw
-    .filter(run => run.revision === 'base')
-    .map(run => run.measuredMs);
-  const changeTimes = raw
-    .filter(run => run.revision === 'change')
-    .map(run => run.measuredMs);
+  const times = revision =>
+    raw.filter(run => run.revision === revision).map(run => run.measuredMs);
+  const baseTimes = times('base');
+  const changeTimes = times('change');
   return {
-    base: { medianMs: median(baseTimes), rawMs: baseTimes },
-    change: { medianMs: median(changeTimes), rawMs: changeTimes },
+    base: {
+      meanMs: mean(baseTimes),
+      medianMs: median(baseTimes),
+      rawMs: baseTimes,
+    },
+    change: {
+      meanMs: mean(changeTimes),
+      medianMs: median(changeTimes),
+      rawMs: changeTimes,
+    },
+    converterModules,
     improvementPercent: calculateChange(median(baseTimes), median(changeTimes)),
-    measuredValue:
-      scenario.mode === 'node-maps' || scenario.mode === 'copy'
-        ? 'operationMs'
-        : 'processWallMs',
+    improvementPercentOfMean: calculateChange(
+      mean(baseTimes),
+      mean(changeTimes),
+    ),
+    measuredValue: 'operationMs',
     name: scenario.name,
     options: {
       comments: scenario.comments ?? false,
+      eslintConfig: scenario.eslintConfig,
       mode: scenario.mode,
+      nodeMaps: scenario.nodeMaps ?? false,
       nodeMapScenario: scenario.scenario,
       tokens: scenario.tokens ?? false,
     },
@@ -428,6 +738,14 @@ async function runBenchmark() {
       throw new Error(`Target input changed: ${fixture.file}`);
     }
   }
+  const baseTypeScript = packageJson(baseRoot, 'typescript').version;
+  const changeTypeScript = packageJson(changeRoot, 'typescript').version;
+  if (baseTypeScript !== changeTypeScript) {
+    throw new Error(
+      `TypeScript differs between revisions: ${baseTypeScript} and ${changeTypeScript}.`,
+    );
+  }
+
   const fixtureManifests = Object.fromEntries(
     fixtures.map(record => [
       record.file,
@@ -489,17 +807,9 @@ async function runBenchmark() {
     environment: {
       arch: arch(),
       baseESLint: packageJson(baseRoot, 'eslint').version,
-      baseParserModule: path.join(
-        baseRoot,
-        'packages/typescript-estree/dist/index.js',
-      ),
-      baseTypeScript: packageJson(baseRoot, 'typescript').version,
+      baseTypeScript,
       changeESLint: packageJson(changeRoot, 'eslint').version,
-      changeParserModule: path.join(
-        changeRoot,
-        'packages/typescript-estree/dist/index.js',
-      ),
-      changeTypeScript: packageJson(changeRoot, 'typescript').version,
+      changeTypeScript,
       cpu: cpus()[0]?.model,
       logicalCpus: availableParallelism(),
       node: process.version,

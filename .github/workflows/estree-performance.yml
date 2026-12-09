@@ -1,36 +1,14 @@
 name: ESTree Conversion Performance
 
+# Runs on the experiment branch only. The pinned base and change commits of
+# every comparison are listed in the matrix below.
 on:
-  workflow_dispatch:
-    inputs:
-      base_sha:
-        description: Shared base commit SHA
-        required: true
-        type: string
-      task_1_sha:
-        description: Task 1 modifier fast-path commit SHA
-        required: true
-        type: string
-      task_2_sha:
-        description: Task 2 source-location commit SHA
-        required: true
-        type: string
-      task_3_sha:
-        description: Task 3 local-token-lookup commit SHA
-        required: true
-        type: string
-      task_4_sha:
-        description: Task 4 lazy-node-map commit SHA
-        required: true
-        type: string
-      task_5_sha:
-        description: Task 5 token-comment-pass commit SHA, based on task 3
-        required: true
-        type: string
-      task_6_sha:
-        description: Task 6 copy-key-set commit SHA
-        required: true
-        type: string
+  push:
+    branches:
+      - perf/estree-conversion-optimizations
+    paths:
+      - .github/workflows/estree-performance.yml
+      - tools/scripts/estree-performance/**
 
 permissions:
   contents: read
@@ -42,43 +20,40 @@ jobs:
     timeout-minutes: 360
     strategy:
       fail-fast: false
-      max-parallel: 6
       matrix:
         include:
+          # 1 modifier fast path
           - task: '1'
-            sha_input: task_1_sha
+            base_sha: 3e45d7120b4252c6de2682dea99e007b90a8ae9a
+            change_sha: 2cfe44e11efb07a94bcf803bd324d636ef012968
+          # 2 source locations
           - task: '2'
-            sha_input: task_2_sha
+            base_sha: 3e45d7120b4252c6de2682dea99e007b90a8ae9a
+            change_sha: 0b869db34498b06018090a3e98955239758a7717
+          # 3 local token lookups
           - task: '3'
-            sha_input: task_3_sha
+            base_sha: 3e45d7120b4252c6de2682dea99e007b90a8ae9a
+            change_sha: ad4b87d542ed3888cbc9d239e63f7f358572258c
+          # 4 lazy node maps
           - task: '4'
-            sha_input: task_4_sha
+            base_sha: 3e45d7120b4252c6de2682dea99e007b90a8ae9a
+            change_sha: 869991e3ef62b8596340c25a7496ef0913ed313d
+          # 5 token and comment pass, on top of task 3
           - task: '5'
-            sha_input: task_5_sha
+            base_sha: ad4b87d542ed3888cbc9d239e63f7f358572258c
+            change_sha: 8a60701d10266ee53d377778ae5786a5013ee69a
+          # 6 copy key set
           - task: '6'
-            sha_input: task_6_sha
+            base_sha: 3e45d7120b4252c6de2682dea99e007b90a8ae9a
+            change_sha: d4a0bdc385d40fb17266efa88988420b6cb185b6
+          # all six together, against the shared base
+          - task: all
+            base_sha: 3e45d7120b4252c6de2682dea99e007b90a8ae9a
+            change_sha: dbf936fcc9865242e0fe64c6150da4b8c6f1f1b1
     env:
       VSCODE_SHA: 23b94fbe23629aac2378d692c7e7d6f698ac19fb
       RESULTS_DIR: results/estree-task-${{ matrix.task }}
     steps:
-      - name: Resolve comparison SHAs
-        id: revisions
-        env:
-          TASK: ${{ matrix.task }}
-          BASE_INPUT: ${{ inputs.base_sha }}
-          TASK3_INPUT: ${{ inputs.task_3_sha }}
-          CHANGE_INPUT: ${{ inputs[matrix.sha_input] }}
-        run: |
-          [[ "$BASE_INPUT" =~ ^[0-9a-fA-F]{40}$ ]]
-          [[ "$TASK3_INPUT" =~ ^[0-9a-fA-F]{40}$ ]]
-          [[ "$CHANGE_INPUT" =~ ^[0-9a-fA-F]{40}$ ]]
-          base_sha="$BASE_INPUT"
-          if [[ "$TASK" == "5" ]]; then
-            base_sha="$TASK3_INPUT"
-          fi
-          echo "base_sha=$base_sha" >> "$GITHUB_OUTPUT"
-          echo "change_sha=$CHANGE_INPUT" >> "$GITHUB_OUTPUT"
-
       - name: Checkout benchmark harness
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -89,14 +64,14 @@ jobs:
       - name: Checkout base
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: ${{ steps.revisions.outputs.base_sha }}
+          ref: ${{ matrix.base_sha }}
           path: baseline
           persist-credentials: false
 
       - name: Checkout change
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: ${{ steps.revisions.outputs.change_sha }}
+          ref: ${{ matrix.change_sha }}
           path: candidate
           persist-credentials: false
 
@@ -115,8 +90,8 @@ jobs:
       - name: Create result directory
         env:
           TASK: ${{ matrix.task }}
-          BASE_SHA: ${{ steps.revisions.outputs.base_sha }}
-          CHANGE_SHA: ${{ steps.revisions.outputs.change_sha }}
+          BASE_SHA: ${{ matrix.base_sha }}
+          CHANGE_SHA: ${{ matrix.change_sha }}
         run: |
           mkdir -p "harness/$RESULTS_DIR"
           printf '{"task":"%s","baseSha":"%s","changeSha":"%s","vscodeSha":"%s"}\n' \
@@ -170,6 +145,17 @@ jobs:
             --fixtures-dir "$RESULTS_DIR/fixtures" \
             --fixtures-manifest "$RESULTS_DIR/fixtures.json" \
             --output "$RESULTS_DIR/results.json"
+
+      # Runs after the measurements, so that it cannot disturb them.
+      - name: Run package tests and type check on the change
+        if: ${{ !cancelled() }}
+        working-directory: candidate
+        run: |
+          set -o pipefail
+          pnpm exec nx run-many -t test -p typescript-estree ast-spec parser scope-manager --skip-nx-cache \
+            2>&1 | tee "$GITHUB_WORKSPACE/harness/$RESULTS_DIR/package-tests.log"
+          pnpm exec nx typecheck typescript-estree --skip-nx-cache \
+            2>&1 | tee "$GITHUB_WORKSPACE/harness/$RESULTS_DIR/typecheck.log"
 
       - name: Upload raw benchmark results
         if: always()
