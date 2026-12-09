@@ -1,13 +1,14 @@
-name: ESTree Conversion Performance
+name: ESTree Conversion Performance (rerun)
 
 # Runs on the experiment branch only. The pinned base and change commits of
 # every comparison are listed in the matrix below.
 on:
+  workflow_dispatch:
   push:
     branches:
       - perf/estree-conversion-optimizations
     paths:
-      - .github/workflows/estree-performance.yml
+      - .github/workflows/estree-performance-rerun.yml
       - tools/scripts/estree-performance/**
 
 permissions:
