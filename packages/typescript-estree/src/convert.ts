@@ -25,8 +25,6 @@ import {
   getNamespaceModifiers,
   getRange,
   getTextForTokenKind,
-  getTokenEndAfter,
-  getTokenStartAfter,
   getTSNodeAccessibility,
   hasModifier,
   isChainExpression,
@@ -453,11 +451,8 @@ export class Converter {
       return undefined;
     }
 
-    // the token after the type arguments is the closing `>`
-    const range: TSESTree.Range = [
-      typeArguments.pos - 1,
-      getTokenEndAfter(typeArguments.end, this.ast),
-    ];
+    const greaterThanToken = findNextToken(typeArguments, this.ast, this.ast)!;
+    const range: TSESTree.Range = [typeArguments.pos - 1, greaterThanToken.end];
 
     if (typeArguments.length === 0) {
       this.#throwError(range, 'Type argument list cannot be empty.');
@@ -501,10 +496,10 @@ export class Converter {
       return undefined;
     }
 
-    // the token after the type parameters is the closing `>`
+    const greaterThanToken = findNextToken(typeParameters, this.ast, this.ast)!;
     const range: TSESTree.Range = [
       typeParameters.pos - 1,
-      getTokenEndAfter(typeParameters.end, this.ast),
+      greaterThanToken.end,
     ];
 
     if (typeParameters.length === 0) {
@@ -3096,11 +3091,11 @@ export class Converter {
       const declarationIsDefault =
         nextModifier?.kind === SyntaxKind.DefaultKeyword;
 
-      // the declaration starts at the token after `export` or `default`
-      result.range[0] = getTokenStartAfter(
-        declarationIsDefault ? nextModifier.end : exportKeyword.end,
-        this.ast,
-      );
+      const varToken = declarationIsDefault
+        ? findNextToken(nextModifier, this.ast, this.ast)
+        : findNextToken(exportKeyword, this.ast, this.ast);
+
+      result.range[0] = varToken!.getStart(this.ast);
       result.loc = getLocFor(result.range, this.ast);
 
       if (declarationIsDefault) {
