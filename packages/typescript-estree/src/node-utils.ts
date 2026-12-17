@@ -655,12 +655,20 @@ function getTokenTypeForKind(
 export function convertToken(
   token: ts.Token<ts.TokenSyntaxKind>,
   ast: ts.SourceFile,
+  lineHint?: number,
 ): TSESTree.Token {
   const start =
     token.kind === SyntaxKind.JsxText
       ? token.getFullStart()
       : token.getStart(ast);
-  return createToken(getTokenType(token), start, token.getEnd(), ast.text, ast);
+  return createToken(
+    getTokenType(token),
+    start,
+    token.getEnd(),
+    ast.text,
+    ast,
+    lineHint,
+  );
 }
 
 function createToken(
@@ -672,10 +680,11 @@ function createToken(
   end: number,
   text: string,
   ast: ts.SourceFile,
+  lineHint?: number,
 ): TSESTree.Token {
   const value = text.slice(start, end);
   const range: TSESTree.Range = [start, end];
-  const loc = getLocFor(range, ast);
+  const loc = getLocForPositions(start, end, ast.getLineStarts(), lineHint);
 
   if (tokenType === AST_TOKEN_TYPES.RegularExpression) {
     return {
@@ -773,6 +782,10 @@ export function convertTokensAndComments(
   const notJsx = ast.languageVariant !== ts.LanguageVariant.JSX;
   let currentParent: ts.Node = ast;
   let currentPos = 0;
+  // Tokens and comments are produced in source order, so the line of the last
+  // one is where the search for the next one starts.
+  let lineHint = 0;
+  const lineStarts = ast.getLineStarts();
   const emitTokens = includeTokens;
 
   function addToken(kind: ts.SyntaxKind, token: TSESTree.Token): void {
@@ -780,14 +793,17 @@ export function convertTokensAndComments(
       addMissingLessThanToken(tokens, token, ast);
     }
     tokens.push(token);
+    lineHint = token.loc.start.line - 1;
   }
 
   function addComment(pos: number, end: number, kind: ts.CommentKind): void {
     const isLine = kind === SyntaxKind.SingleLineCommentTrivia;
     const range: TSESTree.Range = [pos, end];
+    const loc = getLocForPositions(pos, end, lineStarts, lineHint);
+    lineHint = loc.start.line - 1;
     comments.push({
       type: isLine ? AST_TOKEN_TYPES.Line : AST_TOKEN_TYPES.Block,
-      loc: getLocFor(range, ast),
+      loc,
       range,
       value: text.slice(pos + 2, isLine ? end : end - 2),
     });
@@ -840,6 +856,7 @@ export function convertTokensAndComments(
               tokenEnd,
               text,
               ast,
+              lineHint,
             ),
           );
         }
@@ -880,7 +897,10 @@ export function convertTokensAndComments(
     const { kind } = node;
     if (kind >= SyntaxKind.FirstToken && kind <= SyntaxKind.LastToken) {
       if (emitTokens && kind !== SyntaxKind.EndOfFileToken) {
-        addToken(kind, convertToken(node as ts.Token<ts.TokenSyntaxKind>, ast));
+        addToken(
+          kind,
+          convertToken(node as ts.Token<ts.TokenSyntaxKind>, ast, lineHint),
+        );
       }
       if (includeComments) {
         addCommentsAround(kind, node.pos, node.end, node.parent);
