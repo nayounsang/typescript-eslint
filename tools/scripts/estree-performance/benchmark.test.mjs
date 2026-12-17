@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { summarize, toMarkdown } from './analyze.mjs';
-import { stringifyAst, updateAstHash } from './benchmark.mjs';
+import { scenariosFor, stringifyAst, updateAstHash } from './benchmark.mjs';
 import { generateFixtures, sha256 } from './fixtures.mjs';
 import {
   bootstrapChange,
@@ -220,4 +220,27 @@ test('scenario samples from different jobs are pooled by ratio', () => {
   assert.equal(rows[0].jobs, 2);
   assert.equal(rows[0].verdict, 'effect');
   assert.match(toMarkdown(rows), /효과 있음/);
+});
+
+test('scenario names follow the target input scale', () => {
+  const names = (task, scale) =>
+    scenariosFor(task, 'corpus.json', '.', {}, scale).map(
+      scenario => scenario.name,
+    );
+  assert.ok(names('1', 1).includes('modifier-fast-path-10k'));
+  assert.ok(names('1', 10).includes('modifier-fast-path-100k'));
+  assert.ok(names('4', 10).includes('node-maps-first-get-100k'));
+  assert.ok(names('5', 10).includes('tokens-and-comments-10k'));
+  assert.ok(names('6', 10).includes('deeply-copy-100k'));
+  // Task 8 uses the token and comment inputs, task 7 only the common ones.
+  assert.deepEqual(names('8', 10), names('5', 10));
+  assert.equal(names('7', 1).length, 4);
+  // The all-inclusive tasks list every name once.
+  for (const task of ['all', 'aa', 'ref']) {
+    const list = names(task, 10);
+    assert.equal(new Set(list).size, list.length);
+  }
+  assert.ok(names('ref', 1).includes('vscode-eslint-all-core-rules'));
+  assert.ok(!names('aa', 1).includes('vscode-eslint-all-core-rules'));
+  assert.throws(() => names('9', 1), /Unknown task/);
 });

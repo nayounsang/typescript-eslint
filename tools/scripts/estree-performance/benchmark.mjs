@@ -536,7 +536,7 @@ function runWorker(root, scenario, inputManifest, verify, iterations = 1) {
   return { ...JSON.parse(result.stdout), wallMs };
 }
 
-function scenariosFor(
+export function scenariosFor(
   task,
   corpusManifest,
   corpusDirectory,
