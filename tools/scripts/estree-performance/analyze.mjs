@@ -27,7 +27,7 @@ async function findResultFiles(input) {
     const full = path.join(input, entry.name);
     if (entry.isDirectory()) {
       found.push(...(await findResultFiles(full)));
-    } else if (entry.name === 'results.json') {
+    } else if (/^results(-[a-z]+)?\.json$/.test(entry.name)) {
       found.push(full);
     }
   }
@@ -52,7 +52,13 @@ export async function loadResults(inputs) {
  * median of that job's base samples, so jobs that ran on different machines
  * can be pooled: only the ratio between the revisions of one job matters.
  */
-export function poolScenario(results, taskKey, name, field = 'measuredMs') {
+export function poolScenario(
+  results,
+  taskKey,
+  name,
+  measuredValue,
+  field = 'measuredMs',
+) {
   const base = [];
   const change = [];
   let jobs = 0;
@@ -60,7 +66,11 @@ export function poolScenario(results, taskKey, name, field = 'measuredMs') {
     if (taskKey != null && result.task !== taskKey) {
       continue;
     }
-    const scenario = result.scenarios.find(item => item.name === name);
+    const scenario = result.scenarios.find(
+      item =>
+        item.name === name &&
+        (measuredValue == null || item.measuredValue === measuredValue),
+    );
     if (!scenario) {
       continue;
     }
@@ -97,11 +107,10 @@ export function summarize(
   const keys = new Map();
   for (const { result } of results) {
     for (const scenario of result.scenarios) {
-      keys.set(`${result.task}\u0000${scenario.name}`, [
-        result.task,
-        scenario.name,
-        scenario.measuredValue,
-      ]);
+      keys.set(
+        `${result.task}\u0000${scenario.name}\u0000${scenario.measuredValue}`,
+        [result.task, scenario.name, scenario.measuredValue],
+      );
     }
   }
   const aaNames = new Set(
@@ -111,7 +120,7 @@ export function summarize(
   );
 
   for (const [task, name, measuredValue] of keys.values()) {
-    const pooled = poolScenario(results, task, name);
+    const pooled = poolScenario(results, task, name, measuredValue);
     if (pooled.base.length < 2 || pooled.change.length < 2) {
       continue;
     }
@@ -123,7 +132,7 @@ export function summarize(
     let floor = defaultFloor;
     let floorSource = 'default';
     if (aaNames.has(name)) {
-      const aaPooled = poolScenario(aaResults, undefined, name);
+      const aaPooled = poolScenario(aaResults, undefined, name, measuredValue);
       if (aaPooled.base.length >= 2 && aaPooled.change.length >= 2) {
         floor = noiseFloor(aaPooled.base, aaPooled.change, {
           iterations,
@@ -133,7 +142,7 @@ export function summarize(
       }
     }
 
-    const cpu = poolScenario(results, task, name, 'cpuMs');
+    const cpu = poolScenario(results, task, name, measuredValue, 'cpuMs');
     const cpuEstimate =
       cpu.base.length >= 2 && cpu.change.length >= 2
         ? bootstrapChange(cpu.base, cpu.change, { iterations, seed }).estimate

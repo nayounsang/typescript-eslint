@@ -574,7 +574,7 @@ function scenariosFor(
       mode: 'eslint',
       name: 'vscode-eslint-recommended',
     },
-    ...(task === 'all'
+    ...(task === 'all' || task === 'ref'
       ? [
           {
             ...corpus,
@@ -679,8 +679,13 @@ function scenariosFor(
     ],
   };
 
-  const taskScenarios =
-    task === 'all' ? Object.values(targeted).flat() : targeted[task];
+  // Task 7 (enum getter cache) has no targeted input of its own; task 8 (token
+  // line hint) is measured on the token and comment inputs of task 5. `ref`
+  // and `aa` run every targeted input, like the integration job.
+  const everything = task === 'all' || task === 'aa' || task === 'ref';
+  const taskScenarios = everything
+    ? Object.values(targeted).flat()
+    : { ...targeted, 7: [], 8: targeted[5] }[task];
   if (!taskScenarios) {
     throw new Error(`Unknown task: ${task}`);
   }
