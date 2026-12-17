@@ -3,10 +3,19 @@ import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { cpus, platform, release, arch, availableParallelism } from 'node:os';
+import {
+  arch,
+  availableParallelism,
+  cpus,
+  loadavg,
+  platform,
+  release,
+} from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
+
+import { buildOrder, mean, median, seedFromString } from './stats.mjs';
 
 const scriptPath = fileURLToPath(import.meta.url);
 const sha256 = value => createHash('sha256').update(value).digest('hex');
@@ -117,18 +126,6 @@ function option(name, args = process.argv.slice(3)) {
   return index < 0 ? undefined : args[index + 1];
 }
 
-function median(values) {
-  const sorted = [...values].sort((left, right) => left - right);
-  const middle = Math.floor(sorted.length / 2);
-  return sorted.length % 2
-    ? sorted[middle]
-    : (sorted[middle - 1] + sorted[middle]) / 2;
-}
-
-function mean(values) {
-  return values.reduce((sum, value) => sum + value, 0) / values.length;
-}
-
 // Positive when the change is faster.
 function calculateChange(base, change) {
   return ((base - change) / base) * 100;
@@ -222,8 +219,37 @@ function createCopyReplacer() {
   };
 }
 
+/** CPU time (user + system) used since `start`, in milliseconds. */
+function cpuMsSince(start) {
+  const { system, user } = process.cpuUsage(start);
+  return (system + user) / 1000;
+}
+
 function resourceMetrics() {
   return { maxRssKiB: process.resourceUsage().maxRSS };
+}
+
+/**
+ * Runs `operation` `iterations` times and times each pass. The first pass is
+ * the cold run of a fresh process; the median of the later passes is the warm
+ * (steady state) time.
+ */
+async function timePasses(operation, iterations) {
+  const iterationsMs = [];
+  let cpuMs;
+  for (let pass = 0; pass < iterations; pass++) {
+    const cpuStart = process.cpuUsage();
+    const started = performance.now();
+    await operation();
+    iterationsMs.push(performance.now() - started);
+    cpuMs ??= cpuMsSince(cpuStart);
+  }
+  return {
+    cpuMs,
+    iterationsMs,
+    operationMs: iterationsMs[0],
+    warmMs: iterations > 1 ? median(iterationsMs.slice(1)) : undefined,
+  };
 }
 
 function writeResult(result) {
@@ -241,6 +267,7 @@ async function worker(args) {
   const verify = option('verify', args) === 'true';
   const eslintConfig = option('eslint-config', args);
   const repeat = Number(option('repeat', args) ?? 10_000);
+  const iterations = Number(option('iterations', args) ?? 1);
   const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
   const corpusDirectory = path.resolve(option('corpus-dir', args) ?? '.');
   const files = getFiles(manifest, corpusDirectory);
@@ -260,9 +287,10 @@ async function worker(args) {
       overrideConfig: createEslintConfig(eslintConfig, requireFromRoot),
       overrideConfigFile: true,
     });
-    const started = performance.now();
-    const results = await eslint.lintFiles(files.map(file => file.path));
-    const operationMs = performance.now() - started;
+    let results;
+    const timing = await timePasses(async () => {
+      results = await eslint.lintFiles(files.map(file => file.path));
+    }, iterations);
 
     let ignoredFileCount = 0;
     let fatalCount = 0;
@@ -308,7 +336,7 @@ async function worker(args) {
       fatalCount,
       fileCount: files.length,
       ignoredFileCount,
-      operationMs,
+      ...timing,
       outputHash: sha256(JSON.stringify(diagnostics)),
       ...resourceMetrics(),
     });
@@ -318,6 +346,7 @@ async function worker(args) {
   if (mode === 'node-maps') {
     const file = files[0];
     const source = await readFile(file.path, 'utf8');
+    const cpuStart = process.cpuUsage();
     const started = performance.now();
     const { ast, services } = parser.parseAndGenerateServices(source, {
       filePath: file.path,
@@ -342,6 +371,7 @@ async function worker(args) {
       throw new Error(`Unknown node-map scenario: ${scenario}`);
     }
     const operationMs = performance.now() - started;
+    const cpuMs = cpuMsSince(cpuStart);
     const metrics = resourceMetrics();
     let outputHash;
     if (verify) {
@@ -352,6 +382,7 @@ async function worker(args) {
     }
     writeResult({
       converterModule: assertLoadedConverter(requireFromRoot, root),
+      cpuMs,
       declarationCount: ast.body.length,
       fileCount: 1,
       operationMs,
@@ -381,11 +412,11 @@ async function worker(args) {
     ts.forEachChild(ast, fakeUnknownKind);
     const converter = new Converter(ast);
     const convertProgram = converter.convertProgram.bind(converter);
-    const started = performance.now();
-    for (let index = 0; index < repeat; index++) {
-      convertProgram();
-    }
-    const operationMs = performance.now() - started;
+    const timing = await timePasses(() => {
+      for (let index = 0; index < repeat; index++) {
+        convertProgram();
+      }
+    }, iterations);
     const metrics = resourceMetrics();
     let outputHash;
     if (verify) {
@@ -394,7 +425,7 @@ async function worker(args) {
     writeResult({
       converterModule: assertLoadedConverter(requireFromRoot, root),
       fileCount: 1,
-      operationMs,
+      ...timing,
       outputHash,
       repeat,
       ...metrics,
@@ -444,20 +475,20 @@ async function worker(args) {
     return;
   }
 
-  const started = performance.now();
-  for (let index = 0; index < files.length; index++) {
-    parse(index);
-  }
-  const operationMs = performance.now() - started;
+  const timing = await timePasses(() => {
+    for (let index = 0; index < files.length; index++) {
+      parse(index);
+    }
+  }, iterations);
   writeResult({
     converterModule: assertLoadedConverter(requireFromRoot, root),
     fileCount: files.length,
-    operationMs,
+    ...timing,
     ...resourceMetrics(),
   });
 }
 
-function runWorker(root, scenario, inputManifest, verify) {
+function runWorker(root, scenario, inputManifest, verify, iterations = 1) {
   const commandArgs = [
     scriptPath,
     'worker',
@@ -479,6 +510,8 @@ function runWorker(root, scenario, inputManifest, verify) {
     String(verify),
     '--repeat',
     String(scenario.repeat ?? 10_000),
+    '--iterations',
+    String(verify ? 1 : iterations),
   ];
   if (scenario.eslintConfig) {
     commandArgs.push('--eslint-config', scenario.eslintConfig);
@@ -503,7 +536,14 @@ function runWorker(root, scenario, inputManifest, verify) {
   return { ...JSON.parse(result.stdout), wallMs };
 }
 
-function scenariosFor(task, corpusManifest, corpusDirectory, fixtureManifests) {
+function scenariosFor(
+  task,
+  corpusManifest,
+  corpusDirectory,
+  fixtureManifests,
+  scale = 1,
+) {
+  const thousands = count => `${(count * scale) / 1000}k`;
   const corpus = {
     corpusDirectory,
     manifest: corpusManifest,
@@ -556,10 +596,18 @@ function scenariosFor(task, corpusManifest, corpusDirectory, fixtureManifests) {
   const generated = { comments: true, tokens: true };
 
   const targeted = {
-    1: [parseTarget('modifier-fast-path-10k', '1-modifiers.ts')],
+    1: [
+      parseTarget(`modifier-fast-path-${thousands(10_000)}`, '1-modifiers.ts'),
+    ],
     2: [
-      parseTarget('source-locations-single-line-10k', '2-single-line.ts'),
-      parseTarget('source-locations-multiline-10k', '2-multiline.ts'),
+      parseTarget(
+        `source-locations-single-line-${thousands(10_000)}`,
+        '2-single-line.ts',
+      ),
+      parseTarget(
+        `source-locations-multiline-${thousands(10_000)}`,
+        '2-multiline.ts',
+      ),
     ],
     3: [
       parseTarget('generic-token-lookup-1k', '3-generics-1000.ts'),
@@ -589,17 +637,29 @@ function scenariosFor(task, corpusManifest, corpusDirectory, fixtureManifests) {
     4: ['not-queried', 'first-get', 'all-declarations'].map(scenario => ({
       manifest: fixtureManifests['4-node-maps.ts'],
       mode: 'node-maps',
-      name: `node-maps-${scenario}-10k`,
+      name: `node-maps-${scenario}-${thousands(10_000)}`,
       scenario,
       verify: true,
     })),
     5: [
-      { comments: false, name: 'tokens-only-1k', tokens: true },
-      { comments: true, name: 'comments-only-1k', tokens: false },
-      { comments: true, name: 'tokens-and-comments-1k', tokens: true },
       {
         comments: false,
-        name: 'tokens-and-comments-disabled-1k',
+        name: `tokens-only-${thousands(1_000)}`,
+        tokens: true,
+      },
+      {
+        comments: true,
+        name: `comments-only-${thousands(1_000)}`,
+        tokens: false,
+      },
+      {
+        comments: true,
+        name: `tokens-and-comments-${thousands(1_000)}`,
+        tokens: true,
+      },
+      {
+        comments: false,
+        name: `tokens-and-comments-disabled-${thousands(1_000)}`,
         tokens: false,
       },
     ].map(options => ({
@@ -612,8 +672,8 @@ function scenariosFor(task, corpusManifest, corpusDirectory, fixtureManifests) {
       {
         manifest: fixtureManifests['6-deeply-copy.ts'],
         mode: 'copy',
-        name: 'deeply-copy-10k',
-        repeat: 10_000,
+        name: `deeply-copy-${thousands(10_000)}`,
+        repeat: 10_000 * scale,
         verify: true,
       },
     ],
@@ -627,7 +687,8 @@ function scenariosFor(task, corpusManifest, corpusDirectory, fixtureManifests) {
   return [...common, ...taskScenarios];
 }
 
-async function benchmarkScenario(scenario, baseRoot, changeRoot) {
+async function benchmarkScenario(scenario, baseRoot, changeRoot, settings) {
+  const { iterations, measure, runs, warmups } = settings;
   const verification = {};
   if (scenario.verify) {
     const base = runWorker(baseRoot, scenario, scenario.manifest, true);
@@ -651,32 +712,48 @@ async function benchmarkScenario(scenario, baseRoot, changeRoot) {
     }
   }
 
-  // The first run of each revision only warms the operating system's file cache.
-  runWorker(baseRoot, scenario, scenario.manifest, false);
-  runWorker(changeRoot, scenario, scenario.manifest, false);
+  // The first runs of each revision only warm the operating system's file
+  // cache.
+  for (let warmup = 0; warmup < warmups; warmup++) {
+    runWorker(baseRoot, scenario, scenario.manifest, false);
+    runWorker(changeRoot, scenario, scenario.manifest, false);
+  }
 
-  const order = [
-    ['base', baseRoot],
-    ['change', changeRoot],
-    ['change', changeRoot],
-    ['base', baseRoot],
-    ['base', baseRoot],
-    ['change', changeRoot],
-  ];
+  const order = buildOrder(runs, seedFromString(scenario.name));
+  const loadBefore = loadavg();
   const raw = [];
   const converterModules = {};
-  for (const [revision, root] of order) {
-    const measurement = runWorker(root, scenario, scenario.manifest, false);
+  for (const revision of order) {
+    const root = revision === 'base' ? baseRoot : changeRoot;
+    const measurement = runWorker(
+      root,
+      scenario,
+      scenario.manifest,
+      false,
+      iterations,
+    );
     converterModules[revision] = measurement.converterModule;
+    const measuredMs =
+      measure === 'warm' ? measurement.warmMs : measurement.operationMs;
+    if (typeof measuredMs !== 'number') {
+      throw new Error(`${scenario.name} did not report a ${measure} time.`);
+    }
     raw.push({
-      measuredMs: measurement.operationMs,
+      coldMs: measurement.operationMs,
+      ...(measurement.cpuMs == null ? {} : { cpuMs: measurement.cpuMs }),
+      ...(measurement.iterationsMs?.length > 1
+        ? { iterationsMs: measurement.iterationsMs }
+        : {}),
+      measuredMs,
       processWallMs: measurement.wallMs,
       revision,
       ...(measurement.maxRssKiB == null
         ? {}
         : { maxRssKiB: measurement.maxRssKiB }),
+      ...(measurement.warmMs == null ? {} : { warmMs: measurement.warmMs }),
     });
   }
+  const loadAfter = loadavg();
 
   const times = revision =>
     raw.filter(run => run.revision === revision).map(run => run.measuredMs);
@@ -699,16 +776,19 @@ async function benchmarkScenario(scenario, baseRoot, changeRoot) {
       mean(baseTimes),
       mean(changeTimes),
     ),
-    measuredValue: 'operationMs',
+    loadAverage: { after: loadAfter, before: loadBefore },
+    measuredValue: measure === 'warm' ? 'warmMs' : 'operationMs',
     name: scenario.name,
     options: {
       comments: scenario.comments ?? false,
       eslintConfig: scenario.eslintConfig,
+      iterations,
       mode: scenario.mode,
       nodeMaps: scenario.nodeMaps ?? false,
       nodeMapScenario: scenario.scenario,
       tokens: scenario.tokens ?? false,
     },
+    order,
     raw,
     verification,
   };
@@ -725,6 +805,35 @@ async function runBenchmark() {
     await readFile(option('fixtures-manifest'), 'utf8'),
   );
   const outputPath = path.resolve(option('output'));
+  const settings = {
+    iterations: Number(option('iterations') ?? 1),
+    measure: option('measure') ?? 'cold',
+    runs: Number(option('runs') ?? 3),
+    scale: Number(option('scale') ?? fixtures[0]?.scale ?? 1),
+    warmups: Number(option('warmups') ?? 1),
+  };
+  if (
+    !['cold', 'warm'].includes(settings.measure) ||
+    !Number.isInteger(settings.runs) ||
+    settings.runs < 1 ||
+    !Number.isInteger(settings.iterations) ||
+    settings.iterations < 1 ||
+    (settings.measure === 'warm' && settings.iterations < 2) ||
+    !Number.isInteger(settings.warmups) ||
+    settings.warmups < 0 ||
+    !(settings.scale >= 1)
+  ) {
+    throw new Error(
+      `Invalid measurement settings: ${JSON.stringify(settings)}`,
+    );
+  }
+  for (const fixture of fixtures) {
+    if ((fixture.scale ?? 1) !== settings.scale) {
+      throw new Error(
+        `Target inputs were generated with scale ${fixture.scale ?? 1}, not ${settings.scale}.`,
+      );
+    }
+  }
   const corpusManifest = JSON.parse(await readFile(corpusManifestPath, 'utf8'));
   for (const file of corpusManifest.files) {
     const content = await readFile(path.join(corpusDirectory, file.path));
@@ -774,15 +883,32 @@ async function runBenchmark() {
   };
   await writeFile(corpusInputPath, JSON.stringify(absoluteCorpusManifest));
 
-  const scenarioDefinitions = scenariosFor(
+  let scenarioDefinitions = scenariosFor(
     task,
     corpusInputPath,
     corpusDirectory,
     Object.fromEntries(fixtureManifestPaths),
+    settings.scale,
   );
+  const only = option('scenarios')?.split(',').filter(Boolean);
+  if (only) {
+    const known = new Set(scenarioDefinitions.map(scenario => scenario.name));
+    const unknown = only.filter(name => !known.has(name));
+    if (unknown.length > 0) {
+      throw new Error(
+        `Unknown scenarios: ${unknown.join(', ')}. Known: ${[...known].join(', ')}`,
+      );
+    }
+    scenarioDefinitions = scenarioDefinitions.filter(scenario =>
+      only.includes(scenario.name),
+    );
+  }
+  const loadAverageAtStart = loadavg();
   const results = [];
   for (const scenario of scenarioDefinitions) {
-    results.push(await benchmarkScenario(scenario, baseRoot, changeRoot));
+    results.push(
+      await benchmarkScenario(scenario, baseRoot, changeRoot, settings),
+    );
   }
 
   const baseSha = execFileSync('git', ['-C', baseRoot, 'rev-parse', 'HEAD'], {
@@ -796,6 +922,8 @@ async function runBenchmark() {
     },
   ).trim();
   const result = {
+    // The same revision on both sides: the result is a noise measurement.
+    aa: baseSha === changeSha,
     baseSha,
     changeSha,
     corpus: {
@@ -823,6 +951,11 @@ async function runBenchmark() {
       encoding: 'utf8',
     }).trim(),
     scenarios: results,
+    settings: {
+      ...settings,
+      loadAverageAtEnd: loadavg(),
+      loadAverageAtStart,
+    },
     targetInputs: fixtures,
     task,
   };

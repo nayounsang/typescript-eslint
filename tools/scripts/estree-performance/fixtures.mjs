@@ -7,7 +7,12 @@ export function sha256(value) {
   return createHash('sha256').update(value).digest('hex');
 }
 
-export async function generateFixtures(directory) {
+/**
+ * `scale` multiplies the size of the targeted inputs of tasks 1, 2, 4 and 5, so
+ * that the measured section is long enough to show a change of a few percent.
+ * The #13154-style inputs of task 3 keep their sizes.
+ */
+export async function generateFixtures(directory, { scale = 1 } = {}) {
   await mkdir(directory, { recursive: true });
   const records = [];
 
@@ -18,27 +23,28 @@ export async function generateFixtures(directory) {
     records.push({
       bytes: Buffer.byteLength(content),
       file: name,
+      scale,
       sha256: sha256(content),
     });
     return filePath;
   }
 
   const declarations = Array.from(
-    { length: 10_000 },
+    { length: 10_000 * scale },
     (_, index) => `const v${String(index + 1).padStart(6, '0')} = 1;`,
   );
   await write('1-modifiers.ts', declarations.join('\n'));
   await write(
     '2-single-line.ts',
     Array.from(
-      { length: 10_000 },
+      { length: 10_000 * scale },
       (_, index) => `const v${String(index + 1).padStart(6, '0')} = 1;`,
     ).join('\n'),
   );
   await write(
     '2-multiline.ts',
     Array.from(
-      { length: 10_000 },
+      { length: 10_000 * scale },
       (_, index) => `const v${String(index + 1).padStart(6, '0')} = (\n  1\n);`,
     ).join('\n'),
   );
@@ -79,7 +85,7 @@ export async function generateFixtures(directory) {
   await write(
     '5-tokens-comments.tsx',
     Array.from(
-      { length: 1_000 },
+      { length: 1_000 * scale },
       (_, index) =>
         `/* leading */ const v${String(index + 1).padStart(6, '0')} = <div>{\`text\`}{/x/.test('x') /* inside */}</div>; // trailing`,
     ).join('\n'),
@@ -92,8 +98,13 @@ export async function generateFixtures(directory) {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const directory = process.argv[2];
   if (!directory) {
-    throw new Error('Usage: node fixtures.mjs <output-directory>');
+    throw new Error('Usage: node fixtures.mjs <output-directory> [--scale N]');
   }
-  const records = await generateFixtures(directory);
+  const scaleIndex = process.argv.indexOf('--scale');
+  const scale = scaleIndex < 0 ? 1 : Number(process.argv[scaleIndex + 1]);
+  if (!Number.isInteger(scale) || scale < 1) {
+    throw new Error('--scale must be a positive integer.');
+  }
+  const records = await generateFixtures(directory, { scale });
   process.stdout.write(`${JSON.stringify(records, null, 2)}\n`);
 }

@@ -5,8 +5,18 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
+import { summarize, toMarkdown } from './analyze.mjs';
 import { stringifyAst, updateAstHash } from './benchmark.mjs';
 import { generateFixtures, sha256 } from './fixtures.mjs';
+import {
+  bootstrapChange,
+  buildOrder,
+  judge,
+  mannWhitneyP,
+  median,
+  noiseFloor,
+  percentile,
+} from './stats.mjs';
 
 test('AST hashing serializes BigInt values without colliding with strings', () => {
   assert.equal(stringifyAst({ value: 123n }), '{"value":{"$bigint":"123"}}');
@@ -115,4 +125,99 @@ test('generated target inputs match the pinned shapes and hashes', async () => {
   } finally {
     await rm(directory, { force: true, recursive: true });
   }
+});
+
+test('run order is balanced, seeded, and made of ABBA blocks', () => {
+  for (const runs of [1, 2, 3, 5, 10]) {
+    const order = buildOrder(runs, 7);
+    assert.equal(order.length, runs * 2);
+    assert.equal(order.filter(revision => revision === 'base').length, runs);
+    assert.deepEqual(order, buildOrder(runs, 7));
+  }
+  // Every four runs, two of each revision, mirrored.
+  const order = buildOrder(8, 3);
+  for (let index = 0; index < order.length; index += 4) {
+    const block = order.slice(index, index + 4).join(',');
+    assert.match(block, /^(base,change,change,base|change,base,base,change)$/);
+  }
+});
+
+test('median change, bootstrap and Mann-Whitney behave on known samples', () => {
+  assert.equal(median([3, 1, 2]), 2);
+  assert.equal(median([4, 1, 3, 2]), 2.5);
+  assert.equal(percentile([1, 2, 3, 4, 5], 0.5), 3);
+  assert.equal(percentile([1, 2, 3, 4], 0.25), 1.75);
+
+  // Fully separated samples: p = 2 / C(6, 3) and 2 / C(8, 4).
+  assert.ok(Math.abs(mannWhitneyP([1, 2, 3], [4, 5, 6]) - 0.1) < 1e-12);
+  const expected = 2 / 70;
+  assert.ok(
+    Math.abs(mannWhitneyP([1, 2, 3, 4], [5, 6, 7, 8]) - expected) < 1e-12,
+  );
+  assert.equal(mannWhitneyP([1, 3, 5], [2, 4, 6]) > 0.5, true);
+  // Ties fall back to the normal approximation.
+  assert.equal(mannWhitneyP([1, 1, 1], [1, 1, 1]), 1);
+
+  const base = [100, 101, 99, 100, 102, 98];
+  const faster = base.map(value => value * 0.9);
+  const interval = bootstrapChange(base, faster, {
+    iterations: 2_000,
+    seed: 5,
+  });
+  assert.ok(Math.abs(interval.estimate + 10) < 1e-9);
+  assert.ok(
+    interval.low < interval.estimate && interval.estimate < interval.high,
+  );
+  assert.ok(interval.high < 0);
+  assert.deepEqual(
+    interval,
+    bootstrapChange(base, faster, { iterations: 2_000, seed: 5 }),
+  );
+});
+
+test('the verdict follows the rule that is fixed in advance', () => {
+  assert.equal(judge({ estimate: -10, high: -8, low: -12 }, 2), 'effect');
+  // The interval excludes zero but the change stays within the noise.
+  assert.equal(judge({ estimate: -1, high: -0.5, low: -1.5 }, 2), 'unclear');
+  assert.equal(judge({ estimate: 0.2, high: 1, low: -1 }, 2), 'none');
+  assert.equal(judge({ estimate: 1, high: 6, low: -4 }, 2), 'unclear');
+});
+
+test('the noise floor of identical samples is small', () => {
+  const samples = [100, 101, 99, 100.5, 99.5, 100.2];
+  const floor = noiseFloor(samples, samples, { iterations: 2_000, seed: 3 });
+  assert.ok(floor < 2);
+  const noisy = [100, 130, 90, 120, 95, 110];
+  assert.ok(noiseFloor(noisy, noisy, { iterations: 2_000, seed: 3 }) > floor);
+});
+
+test('scenario samples from different jobs are pooled by ratio', () => {
+  const job = (scale, ratio) => ({
+    result: {
+      scenarios: [
+        {
+          measuredValue: 'operationMs',
+          name: 's',
+          raw: [
+            ...[100, 101, 99].map(value => ({
+              measuredMs: value * scale,
+              revision: 'base',
+            })),
+            ...[100, 101, 99].map(value => ({
+              measuredMs: value * scale * ratio,
+              revision: 'change',
+            })),
+          ],
+        },
+      ],
+      task: '1',
+    },
+  });
+  // A job that is twice as slow in absolute terms must not change the result.
+  const rows = summarize([job(1, 0.8), job(2, 0.8)], [], { iterations: 1_000 });
+  assert.equal(rows.length, 1);
+  assert.ok(Math.abs(rows[0].estimate + 20) < 1e-9);
+  assert.equal(rows[0].jobs, 2);
+  assert.equal(rows[0].verdict, 'effect');
+  assert.match(toMarkdown(rows), /효과 있음/);
 });
