@@ -13,6 +13,7 @@ import {
 
 const VERDICT_LABELS = {
   effect: '효과 있음',
+  few: '표본 부족',
   none: '효과 없음',
   unclear: '판단 불가',
 };
@@ -101,7 +102,7 @@ export function poolScenario(
 export function summarize(
   results,
   aaResults = [],
-  { defaultFloor = 2, iterations = 10_000 } = {},
+  { defaultFloor = 2, iterations = 10_000, minSamples = 5 } = {},
 ) {
   const rows = [];
   const keys = new Map();
@@ -164,7 +165,11 @@ export function summarize(
       nChange: pooled.change.length,
       p: mannWhitneyP(pooled.base, pooled.change),
       task,
-      verdict: judge(interval, floor),
+      // The bootstrap of a few samples is too narrow to rest a verdict on.
+      verdict:
+        Math.min(pooled.base.length, pooled.change.length) < minSamples
+          ? 'few'
+          : judge(interval, floor),
     });
   }
   const order = { all: 7 };

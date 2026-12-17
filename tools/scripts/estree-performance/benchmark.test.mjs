@@ -244,3 +244,25 @@ test('scenario names follow the target input scale', () => {
   assert.ok(!names('aa', 1).includes('vscode-eslint-all-core-rules'));
   assert.throws(() => names('9', 1), /Unknown task/);
 });
+
+test('a verdict needs enough samples', () => {
+  const job = {
+    result: {
+      scenarios: [
+        {
+          measuredValue: 'operationMs',
+          name: 's',
+          raw: [100, 101, 99].flatMap(value => [
+            { measuredMs: value, revision: 'base' },
+            { measuredMs: value * 0.8, revision: 'change' },
+          ]),
+        },
+      ],
+      task: '1',
+    },
+  };
+  const [row] = summarize([job], [], { iterations: 500 });
+  assert.equal(row.verdict, 'few');
+  const [relaxed] = summarize([job], [], { iterations: 500, minSamples: 3 });
+  assert.equal(relaxed.verdict, 'effect');
+});
