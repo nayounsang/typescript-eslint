@@ -4,8 +4,12 @@ import type { TSESTree } from './ts-estree';
 
 import { getModifiers } from './getModifiers';
 import { xhtmlEntities } from './jsx/xhtml-entities';
-import { AST_NODE_TYPES, AST_TOKEN_TYPES } from './ts-estree';
+import * as tsEstree from './ts-estree';
 import { typescriptVersionIsAtLeast } from './version-check';
+
+// Read once: the compiled re-exports are getters, and these are used for every token.
+import AST_NODE_TYPES = tsEstree.AST_NODE_TYPES;
+import AST_TOKEN_TYPES = tsEstree.AST_TOKEN_TYPES;
 
 const isAtLeast50 = typescriptVersionIsAtLeast['5.0'];
 

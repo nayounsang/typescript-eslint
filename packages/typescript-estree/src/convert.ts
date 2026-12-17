@@ -38,7 +38,10 @@ import {
   isThisInTypeQuery,
   unescapeStringLiteralText,
 } from './node-utils';
-import { AST_NODE_TYPES } from './ts-estree';
+import * as tsEstree from './ts-estree';
+
+// Read once: the compiled re-export is a getter, and this is used for every node.
+import AST_NODE_TYPES = tsEstree.AST_NODE_TYPES;
 
 const SyntaxKind = ts.SyntaxKind;
 
